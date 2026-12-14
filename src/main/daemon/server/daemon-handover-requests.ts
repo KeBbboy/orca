@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import {
   detachSharedRustPtyHostClient,
@@ -28,6 +29,7 @@ export class DaemonHandoverController {
   private state: 'idle' | 'exporting' | 'draining-relays' | 'retired' = 'idle'
   private exportAllowActiveRelays = false
   private retirement: Promise<CompleteHandoverRetirementResult> | null = null
+  private preparingExport = false
   private exportGeneration = 0
   private postEvictionAbortRetries = 0
   private exportedRustClient: RustPtyHostClient | null = null
@@ -99,10 +101,8 @@ export class DaemonHandoverController {
   }
 
   private clearExportLease(): void {
-    if (this.exportAbandonTimer) {
-      clearTimeout(this.exportAbandonTimer)
-      this.exportAbandonTimer = null
-    }
+    clearTimeout(this.exportAbandonTimer ?? undefined)
+    this.exportAbandonTimer = null
     this.exportAllowActiveRelays = false
     this.exportingClientId = null
     this.exportingCtx = null
@@ -116,9 +116,7 @@ export class DaemonHandoverController {
   }
 
   private armExportLease(timeoutMs = EXPORT_ABANDON_TIMEOUT_MS): void {
-    if (this.exportAbandonTimer) {
-      clearTimeout(this.exportAbandonTimer)
-    }
+    clearTimeout(this.exportAbandonTimer ?? undefined)
     this.exportAbandonTimer = setTimeout(() => {
       void this.abortAbandonedExport('lease_timeout')
     }, timeoutMs)
@@ -151,7 +149,7 @@ export class DaemonHandoverController {
         ? 'handover_already_retired'
         : this.importReceipts.busy
           ? 'handover_import_in_progress'
-          : this.isExporting
+          : this.isExporting || this.preparingExport
             ? 'handover_already_in_progress'
             : ctx.admission().inFlight > 0
               ? 'spawns_in_flight'
@@ -169,6 +167,7 @@ export class DaemonHandoverController {
     this.exportingClientId = clientId
     this.exportingCtx = ctx
     this.exportedRustClient = getActiveRustPtyHostClient()
+    this.preparingExport = true
     try {
       const result = await exportTerminalHostHandover(
         ctx.hostHandover(),
@@ -176,6 +175,9 @@ export class DaemonHandoverController {
         !ctx.relays().idle()
       )
       if (!this.isExporting || generation !== this.exportGeneration) {
+        if (result.ok) {
+          await rm(result.bundlePath, { force: true }).catch(() => {})
+        }
         return { ok: false, reason: 'handover_aborted' }
       }
       if (!result.ok) {
@@ -190,6 +192,8 @@ export class DaemonHandoverController {
         await this.abortAbandonedExport('export_failed')
       }
       throw error
+    } finally {
+      this.preparingExport = false
     }
   }
 
@@ -197,8 +201,7 @@ export class DaemonHandoverController {
     ctx: DaemonHandoverContext,
     abandonedReason?: string
   ): Promise<{ ok: true }> {
-    const clientId = this.exportingClientId
-    if (!this.isExporting || !clientId) {
+    if (!this.isExporting || !this.exportingClientId) {
       return { ok: true }
     }
     const generation = this.exportGeneration

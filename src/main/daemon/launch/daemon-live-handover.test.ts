@@ -15,6 +15,7 @@ import {
 } from '../../pty/rust-pty-host/rust-pty-host-endpoint'
 import { RustPtyHostClient } from '../../pty/rust-pty-host/rust-pty-host-client'
 import { createPtySubprocess } from '../pty-subprocess/pty-subprocess'
+import * as terminal from '../terminal-host/terminal-host-handover'
 import { DaemonServer } from '../server/daemon-server'
 import { DaemonProtocolError } from '../protocol/daemon-errors'
 import { DaemonClient } from '../transport/client/daemon-client'
@@ -301,6 +302,26 @@ describe.skipIf(process.platform === 'win32')(
         protocolVersion: 69
       })
       await abandonedUpdater.ensureConnectedWithin(3_000)
+      const prepare = terminal.exportTerminalHostHandover
+      const start = () => abandonedUpdater.request('exportHandoverState', undefined)
+      let bundle = ''
+      let second: unknown
+      const spy = vi
+        .spyOn(terminal, 'exportTerminalHostHandover')
+        .mockImplementationOnce(async (...args) => {
+          const result = await prepare(...args)
+          if (result.ok) {
+            bundle = result.bundlePath
+            await abandonedUpdater.request('abortHandoverState', undefined)
+            second = await start()
+          }
+          return result
+        })
+      const first = await start().finally(() => spy.mockRestore())
+      expect(first).toEqual({ ok: false, reason: 'handover_aborted' })
+      expect(second).toEqual({ ok: false, reason: 'handover_already_in_progress' })
+      await expect(access(bundle)).rejects.toMatchObject({ code: 'ENOENT' })
+
       const abandonedExport = await abandonedUpdater.request<{
         ok: boolean
         bundlePath?: string
