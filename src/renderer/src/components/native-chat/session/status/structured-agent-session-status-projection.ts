@@ -132,7 +132,8 @@ export function projectStructuredSessionSummaryFields(
     ...(summary.awaitsAnswer ? { awaitsAnswer: summary.awaitsAnswer } : {}),
     ...(summary.attentionAsksOnlyQuestions
       ? { attentionAsksOnlyQuestions: summary.attentionAsksOnlyQuestions }
-      : {})
+      : {}),
+    ...(summary.usageLimitContinue ? { usageLimitContinue: summary.usageLimitContinue } : {})
   })
   // Same continuity rule as the host ingest, on the main agent's own clock.
   const mainAgent = continueMainAgentStatus(

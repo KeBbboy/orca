@@ -38,7 +38,11 @@ function structuredAgentSessionLeadState(
 export function structuredAgentSessionAgentStatus(
   summary: Pick<
     AgentSessionStatusSummary,
-    'turnOutcome' | 'stopping' | 'awaitsAnswer' | 'attentionAsksOnlyQuestions'
+    | 'turnOutcome'
+    | 'stopping'
+    | 'awaitsAnswer'
+    | 'attentionAsksOnlyQuestions'
+    | 'usageLimitContinue'
   > & {
     status: StructuredAgentSessionProjectedStatus
     childWork?: readonly AgentChildWorkLivenessCandidate[]
@@ -53,12 +57,17 @@ export function structuredAgentSessionAgentStatus(
     leadState,
     childWorkLiveness: agentChildWorkLiveness(summary.childWork)
   })
+  // Moving a rate-limited chat to another usable account clears its failed tab dot.
+  const outcome =
+    summary.usageLimitContinue?.moved === true && summary.turnOutcome === 'failure'
+      ? undefined
+      : summary.turnOutcome
   return {
     state: resolution.stateName,
     ...(resolution.workingMode ? { workingMode: resolution.workingMode } : {}),
     mainAgent: {
       state: leadState,
-      ...(leadState === 'done' && summary.turnOutcome ? { outcome: summary.turnOutcome } : {}),
+      ...(leadState === 'done' && outcome ? { outcome } : {}),
       ...(leadState === 'working' && summary.stopping ? { stopping: true as const } : {})
     }
   }
