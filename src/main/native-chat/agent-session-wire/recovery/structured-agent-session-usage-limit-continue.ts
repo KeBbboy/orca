@@ -319,14 +319,14 @@ export class StructuredAgentSessionUsageLimitContinue {
       )
     } finally {
       this.running = false
-      if (!this.disposed && this.rerun) {
-        this.rerun = false
-        void this.tick()
-      } else if (!this.disposed && this.pendingHoldIds.size > 0) {
-        const next = new Set(this.pendingHoldIds)
-        this.pendingHoldIds.clear()
-        void this.runPass(next)
-      }
+    }
+    if (!this.disposed && this.rerun) {
+      this.rerun = false
+      await this.tick()
+    } else if (!this.disposed && this.pendingHoldIds.size > 0) {
+      const next = new Set(this.pendingHoldIds)
+      this.pendingHoldIds.clear()
+      await this.runPass(next)
     }
   }
 }
