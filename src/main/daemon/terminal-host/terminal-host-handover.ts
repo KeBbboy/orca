@@ -90,58 +90,53 @@ export async function exportTerminalHostHandover(
 
   const handoverId = randomBytes(16).toString('hex')
   const fenced = await rustClient.prepareHandover(handoverId)
+  if (requireFence && !fenced) {
+    await rustClient.abortHandover()
+    return { ok: false, reason: 'provider_relays_active' }
+  }
+  if (access.pendingCreations.size > 0) {
+    await rustClient.abortHandover()
+    return { ok: false, reason: 'spawns_in_flight' }
+  }
+  const bundlePath = join(bundleDir, `.ho-bundle-${randomBytes(8).toString('hex')}.json`)
+  const header: TerminalHostHandoverBundle = {
+    version: 2,
+    ...(fenced ? { handoverId } : {}),
+    killedTombstones: access.getKilledTombstoneIds(),
+    automaticSessionIds: liveSessions
+      .filter((s) => access.isAutomaticSession?.(s.sessionId) === true)
+      .map((s) => s.sessionId)
+  }
+  const handle = await open(bundlePath, 'w', 0o600)
+  let exportedCount = 0
   try {
-    if (requireFence && !fenced) {
-      await rustClient.abortHandover()
-      return { ok: false, reason: 'provider_relays_active' }
-    }
-    if (access.pendingCreations.size > 0) {
-      await rustClient.abortHandover().catch(() => {})
-      return { ok: false, reason: 'spawns_in_flight' }
-    }
-    const bundlePath = join(bundleDir, `.ho-bundle-${randomBytes(8).toString('hex')}.json`)
-    const header: TerminalHostHandoverBundle = {
-      version: 2,
-      ...(fenced ? { handoverId } : {}),
-      killedTombstones: access.getKilledTombstoneIds(),
-      automaticSessionIds: liveSessions
-        .filter((s) => access.isAutomaticSession?.(s.sessionId) === true)
-        .map((s) => s.sessionId)
-    }
-    const handle = await open(bundlePath, 'w', 0o600)
-    let exportedCount = 0
-    try {
-      await writeAllHandoverText(handle, `${JSON.stringify(header)}\n`)
-      for (const session of liveSessions) {
-        const record = await session.exportHandoverRecord()
-        if (!record) {
-          await handle.close().catch(() => {})
-          await rm(bundlePath, { force: true }).catch(() => {})
-          await rustClient.abortHandover().catch(() => {})
-          return { ok: false, reason: 'session_export_incomplete' }
-        }
-        await writeAllHandoverText(handle, `${JSON.stringify(record)}\n`)
-        exportedCount += 1
+    await writeAllHandoverText(handle, `${JSON.stringify(header)}\n`)
+    for (const session of liveSessions) {
+      const record = await session.exportHandoverRecord()
+      if (!record) {
+        await handle.close().catch(() => {})
+        await rm(bundlePath, { force: true }).catch(() => {})
+        await rustClient.abortHandover()
+        return { ok: false, reason: 'session_export_incomplete' }
       }
-    } catch (error) {
-      await handle.close().catch(() => {})
-      await rm(bundlePath, { force: true }).catch(() => {})
-      throw error
-    } finally {
-      await handle.close().catch(() => {})
-    }
-    if (process.platform !== 'win32') {
-      await chmod(bundlePath, 0o600).catch(() => {})
-    }
-    return {
-      ok: true,
-      bundlePath,
-      exportedCount,
-      rustHostEndpoint: rustClient.endpoint
+      await writeAllHandoverText(handle, `${JSON.stringify(record)}\n`)
+      exportedCount += 1
     }
   } catch (error) {
-    await rustClient.abortHandover().catch(() => {})
+    await handle.close().catch(() => {})
+    await rm(bundlePath, { force: true }).catch(() => {})
     throw error
+  } finally {
+    await handle.close().catch(() => {})
+  }
+  if (process.platform !== 'win32') {
+    await chmod(bundlePath, 0o600).catch(() => {})
+  }
+  return {
+    ok: true,
+    bundlePath,
+    exportedCount,
+    rustHostEndpoint: rustClient.endpoint
   }
 }
 

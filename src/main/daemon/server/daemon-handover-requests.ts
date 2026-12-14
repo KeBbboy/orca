@@ -187,7 +187,7 @@ export class DaemonHandoverController {
       return result
     } catch (error) {
       if (this.isExporting && generation === this.exportGeneration) {
-        this.resetExportState()
+        await this.abortAbandonedExport('export_failed')
       }
       throw error
     }

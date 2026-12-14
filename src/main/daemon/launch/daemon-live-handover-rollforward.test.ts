@@ -15,9 +15,16 @@ import { createPtySubprocess } from '../pty-subprocess/pty-subprocess'
 import { HostTerminalPolicy } from '../admission/host-terminal-policy'
 import { HostTerminalLedger } from '../admission/host-terminal-ledger'
 import {
-  createLegacyDaemonAdapters,
-  discoverRelayDaemonVersions
+  connectRetainedRelays,
+  createLegacyDaemonAdapters
 } from '../providers/routing/daemon-legacy-adapters'
+import { DaemonPtyAdapter } from '../providers/adapter/daemon-pty-adapter'
+import {
+  disconnectDaemon,
+  getProviderRelayHostClients,
+  installDaemonProvider
+} from '../providers/lifecycle/daemon-provider-state'
+import { providerRelayInstanceClient } from '../../provider-relay/provider-relay-instance-signals'
 import { DaemonServer } from '../server/daemon-server'
 import { HandoverImportReceiptCache } from '../server/daemon-handover-receipt-cache'
 import { DaemonClient } from '../transport/client/daemon-client'
@@ -45,7 +52,8 @@ describe.skipIf(process.platform === 'win32')(
       'disconnected',
       'lost reply',
       'post-claim disconnect',
-      'pre-claim disconnect'
+      'pre-claim disconnect',
+      'lost prepare and failed abort'
     ])(
       'preserves detached chats and a counting shell on upgrade (%s)',
       async (scenario) => {
@@ -154,6 +162,34 @@ describe.skipIf(process.platform === 'win32')(
               reason: 'provider_relays_active'
             })
           }
+          if (scenario === 'lost prepare and failed abort') {
+            const prepare = RustPtyHostClient.prototype.prepareHandover
+            vi.spyOn(RustPtyHostClient.prototype, 'prepareHandover').mockImplementationOnce(
+              async function (this: RustPtyHostClient, id) {
+                await prepare.call(this, id)
+                throw new Error('prepare timed out')
+              }
+            )
+            vi.spyOn(RustPtyHostClient.prototype, 'abortHandover').mockRejectedValueOnce(
+              new Error('abort timed out')
+            )
+            const exportState = () =>
+              old.request('exportHandoverState', { targetProtocolVersion: 74 })
+            await expect(exportState()).rejects.toThrow('prepare timed out')
+            expect(await exportState()).toEqual({
+              ok: false,
+              reason: 'handover_already_in_progress'
+            })
+            old.disconnect()
+            await old.ensureConnectedWithin(3000)
+            await vi.waitFor(async () =>
+              expect(await old.request('canImportHandover', undefined)).toEqual({ ok: true })
+            )
+            await old.request('createOrAttach', { ...session, attachOnly: true })
+            output = ''
+            await vi.waitFor(() => expect(output).toMatch(/count-\d+/))
+            return
+          }
           old.disconnect()
           vi.spyOn(daemonLiveHandoverGate, 'liveHandoverDeclineReason').mockResolvedValue(null)
           if (scenario === 'connected') {
@@ -253,14 +289,36 @@ describe.skipIf(process.platform === 'win32')(
               vi.mocked(daemonLiveHandoverGate.liveHandoverDeclineReason).mockResolvedValueOnce(
                 'host already gone'
               )
-              expect(await createLegacyDaemonAdapters(dir, dir, current)).toEqual([])
-              const relays = await discoverRelayDaemonVersions(
-                dir,
-                new Set([74]),
-                74,
-                async () => false
+              const retained = new Set<DaemonClient>()
+              const adapters = await createLegacyDaemonAdapters(dir, dir, current, retained)
+              expect(adapters).toEqual([])
+              const instance = old.getDaemonIdentity()!.launchNonce
+              old.disconnect()
+              await connectRetainedRelays(dir, retained)
+              installDaemonProvider(
+                null,
+                new DaemonPtyAdapter({ ...current, historyPath: dir, runtimeDir: dir }),
+                retained
               )
-              expect(relays.versions).toContain(73)
+              try {
+                expect(
+                  getProviderRelayHostClients().some(
+                    (c) => c.getDaemonIdentity()?.launchNonce === instance
+                  )
+                ).toBe(true)
+                const relay = await providerRelayInstanceClient(
+                  async () => getProviderRelayHostClients(),
+                  instance,
+                  3000
+                )
+                expect(relay?.getDaemonIdentity()?.retainedForChats).toBe(true)
+                await relay!.request('relayAttach', { relayId: active.relayId, fromSeq: 0 })
+                await relay!.request('relayWrite', { relayId: active.relayId, data: 'inventory' })
+                await vi.waitFor(async () => expect(await turn()).toBe('before\nafter\ninventory'))
+              } finally {
+                await disconnectDaemon()
+              }
+              await old.ensureConnectedWithin(3000)
               expect(
                 await next.request('createOrAttach', { ...session, sessionId: 'second' })
               ).toMatchObject({

@@ -40,11 +40,22 @@ import type { DaemonIdleRetirementResult } from '../adapter/daemon-pty-runtime-s
 
 let spawner: DaemonSpawner | null = null
 let adapter: DaemonProvider | null = null
+let retainedRelays = new Set<DaemonClient>()
+
+function disconnectRetainedRelays(): void {
+  for (const client of retainedRelays) {
+    client.disconnect()
+  }
+  retainedRelays.clear()
+}
 
 export function installDaemonProvider(
   newSpawner: DaemonSpawner | null,
-  newAdapter: DaemonProvider
+  newAdapter: DaemonProvider,
+  retained = new Set<DaemonClient>()
 ): void {
+  disconnectRetainedRelays()
+  retainedRelays = retained
   spawner = newSpawner
   replaceDaemonProvider(newAdapter)
   setLocalDaemonPidReader(() => readDaemonPidRecord()?.pid ?? null)
@@ -127,6 +138,7 @@ export function replaceDaemonProvider(newAdapter: DaemonProvider): void {
 export async function disconnectDaemon(): Promise<void> {
   await adapter?.disconnectOnly()
   adapter = null
+  disconnectRetainedRelays()
   await shutdownLazyRelayClient()
 }
 
@@ -140,6 +152,7 @@ export async function shutdownDaemon(): Promise<void> {
   }
   adapter?.dispose()
   adapter = null
+  disconnectRetainedRelays()
   await spawner?.shutdown()
   spawner = null
   await shutdownLazyRelayClient({ killDaemon: true, primaryRuntimeDir })
@@ -273,6 +286,7 @@ export function getProviderRelayHostClients(): DaemonClient[] {
     ...getAllDaemonAdapters(adapter)
       .map((each) => each.getProviderRelayClient())
       .filter((client): client is DaemonClient => client !== null),
+    ...retainedRelays,
     ...newerDaemonRelayClients()
   ]
 }

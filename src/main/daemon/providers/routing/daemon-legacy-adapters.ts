@@ -6,6 +6,7 @@ import {
   probeDaemonSocket as probeSocket
 } from '../../launch/daemon-launch-paths'
 import { legacyDaemonMayStillRun } from '../../launch/daemon-legacy-process-liveness'
+import { DaemonClient } from '../../transport/client/daemon-client'
 import { DaemonPtyAdapter } from '../adapter/daemon-pty-adapter'
 import {
   getDaemonPidPath,
@@ -134,7 +135,8 @@ export async function discoverLegacyDaemonEndpoints(
 export async function createLegacyDaemonAdapters(
   runtimeDir: string,
   historyPath = getHistoryDir(),
-  currentEndpoint?: { socketPath: string; tokenPath: string; protocolVersion: number }
+  currentEndpoint?: { socketPath: string; tokenPath: string; protocolVersion: number },
+  retained = new Set<DaemonClient>()
 ): Promise<DaemonPtyAdapter[]> {
   const endpoints = await discoverLegacyDaemonEndpoints(runtimeDir)
   const remaining: DiscoveredLegacyDaemonEndpoint[] = []
@@ -144,9 +146,12 @@ export async function createLegacyDaemonAdapters(
         legacy: endpoint,
         current: currentEndpoint
       })
+      if (status === 'retained') {
+        retained.add(new DaemonClient(endpoint))
+        continue
+      }
       if (
         status === 'retired' ||
-        status === 'retained' ||
         (status === 'unknown' &&
           !(await probeSocket(endpoint.socketPath)) &&
           !(await legacyDaemonMayStillRun(runtimeDir, endpoint.protocolVersion)))
@@ -169,5 +174,33 @@ export async function createLegacyDaemonAdapters(
         protocolVersion,
         historyPath
       })
+  )
+}
+
+/** A retained daemon can finish its last chat before the first relay hello. */
+export async function connectRetainedRelays(
+  runtimeDir: string,
+  clients: Set<DaemonClient>
+): Promise<void> {
+  await Promise.all(
+    [...clients].map(async (client) => {
+      const dropIfGone = async () => {
+        if (
+          !(await probeSocket(client.socketPath)) &&
+          !(await legacyDaemonMayStillRun(runtimeDir, client.protocolVersion)) &&
+          !client.isConnected()
+        ) {
+          clients.delete(client)
+        }
+      }
+      client.onDisconnected(() => void dropIfGone())
+      client.connectedListeners.add(() => {
+        if (!client.getDaemonIdentity()?.retainedForChats) {
+          clients.delete(client)
+          client.disconnect()
+        }
+      })
+      await client.ensureConnectedWithin(3000).catch(dropIfGone)
+    })
   )
 }
