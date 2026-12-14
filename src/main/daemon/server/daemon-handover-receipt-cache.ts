@@ -1,5 +1,10 @@
+import { dirname } from 'node:path'
+import { importTerminalHostHandover } from '../terminal-host/terminal-host-handover'
 import type { DaemonFileLog } from '../observability/daemon-file-log'
-import type { ImportHandoverStateResult } from '../protocol/daemon-handover-protocol'
+import type {
+  ImportHandoverStateRequest,
+  ImportHandoverStateResult
+} from '../protocol/daemon-handover-protocol'
 import type { ProviderRelayHost } from '../provider-relay/provider-relay-host'
 import type { TerminalHostHandoverAccess } from '../terminal-host/terminal-host-handover'
 import type { DaemonClientConnections } from './daemon-client-connections'
@@ -29,6 +34,35 @@ export type ImportHandoverReply = ImportHandoverStateResult & { failedCount: num
 export class HandoverImportReceiptCache {
   private inFlight: { bundlePath: string; promise: Promise<ImportHandoverReply> } | null = null
   private readonly receipts = new Map<string, ImportHandoverReply>()
+
+  get busy(): boolean {
+    return this.inFlight !== null
+  }
+
+  importState(
+    payload: ImportHandoverStateRequest['payload'],
+    ctx: DaemonHandoverContext
+  ): Promise<ImportHandoverReply> {
+    const existing = this.get(payload.bundlePath)
+    if (existing) {
+      return existing
+    }
+    if (this.busy) {
+      return Promise.reject(new Error('Handover import already in progress'))
+    }
+    return this.track(payload.bundlePath, async () => {
+      const result = await importTerminalHostHandover(ctx.hostHandover(), {
+        bundlePath: payload.bundlePath,
+        rustHostEndpoint: payload.rustHostEndpoint,
+        expectedBundleDir: dirname(ctx.tokenPath())
+      })
+      ctx.log().log('handover-imported', {
+        count: result.importedCount,
+        ...(result.failedCount > 0 ? { failedCount: result.failedCount } : {})
+      })
+      return { ok: true, ...result }
+    }).finally(() => ctx.lifecycle().reevaluateIdleShutdown())
+  }
 
   get(bundlePath: string): Promise<ImportHandoverReply> | undefined {
     if (this.inFlight?.bundlePath === bundlePath) {

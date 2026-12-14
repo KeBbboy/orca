@@ -8,9 +8,10 @@ import { isUnknownRequestTypeError } from '../endpoint/identity/daemon-endpoint-
 import { DaemonConnectionLostError, DaemonRequestTimeoutError } from '../protocol/daemon-errors'
 import type {
   CanImportHandoverResult,
+  CompleteHandoverRetirementResult,
   ImportHandoverStateResult
 } from '../protocol/daemon-handover-protocol'
-import type { DaemonClient } from '../transport/client/daemon-client'
+import { DaemonClient } from '../transport/client/daemon-client'
 import { automaticWorkMarkerPathFor } from '../admission/automatic-work-run-marker-store'
 import { legacyRestoreRecordsPathFor } from '../admission/legacy-restore-records'
 import { resolveDaemonUnixSocketPath } from '../endpoint/publication/daemon-socket-endpoint-path'
@@ -84,22 +85,49 @@ export function removePathsBestEffort(paths: readonly string[]): Promise<void[]>
 }
 
 export async function retireLegacyHandoverSource(
-  legacyClient: Pick<DaemonClient, 'request'>,
-  legacy: { pidPath: string; tokenPath: string; socketPath: string }
-): Promise<void> {
-  await legacyClient.request('completeHandoverRetirement', undefined, 5_000).catch(() => {})
+  legacyClient: DaemonClient,
+  legacy: { protocolVersion: number; pidPath: string; tokenPath: string; socketPath: string },
+  launchNonce: string | undefined
+): Promise<'retired' | 'retained' | 'unknown'> {
+  const complete = (client: DaemonClient) =>
+    client.request<CompleteHandoverRetirementResult>('completeHandoverRetirement', undefined, 5_000)
+  let reply
+  try {
+    reply = await complete(legacyClient)
+  } catch (error) {
+    if (!launchNonce || !isAmbiguousTransportError(error)) {
+      return 'unknown'
+    }
+    legacyClient.disconnect()
+    const retry = new DaemonClient(legacy)
+    try {
+      await retry.ensureConnectedWithin(3_000)
+      if (retry.getDaemonIdentity()?.launchNonce !== launchNonce) {
+        return 'unknown'
+      }
+      reply = await complete(retry)
+    } catch {
+      return 'unknown'
+    } finally {
+      retry.disconnect()
+    }
+  }
+  if (reply?.retiring !== true) {
+    return reply?.retainedForChats ? 'retained' : 'unknown'
+  }
   await removePathsBestEffort([
     legacy.pidPath,
     legacy.tokenPath,
-    ...(process.platform !== 'win32' && dirname(legacy.socketPath) ? [legacy.socketPath] : [])
+    ...(process.platform !== 'win32' ? [legacy.socketPath] : [])
   ])
+  return 'retired'
 }
 
 export type HandoverImportOutcome =
   | { status: 'imported'; importedCount: number; failedCount: number }
   | { status: 'rejected' | 'ambiguous'; error: unknown }
 
-function isAmbiguousImportTransportError(error: unknown): boolean {
+function isAmbiguousTransportError(error: unknown): boolean {
   return error instanceof DaemonRequestTimeoutError || error instanceof DaemonConnectionLostError
 }
 
@@ -123,7 +151,7 @@ export async function requestHandoverImport(
   try {
     return await send()
   } catch (firstError) {
-    if (!isAmbiguousImportTransportError(firstError)) {
+    if (!isAmbiguousTransportError(firstError)) {
       return { status: 'rejected', error: firstError }
     }
   }
@@ -131,7 +159,7 @@ export async function requestHandoverImport(
     await targetClient.ensureConnectedWithin(timeouts.connectTimeoutMs)
     return await send()
   } catch (retryError) {
-    const rejected = !isAmbiguousImportTransportError(retryError) && targetClient.isConnected()
+    const rejected = !isAmbiguousTransportError(retryError) && targetClient.isConnected()
     return { status: rejected ? 'rejected' : 'ambiguous', error: retryError }
   }
 }

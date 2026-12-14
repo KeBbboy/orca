@@ -139,12 +139,19 @@ export async function createLegacyDaemonAdapters(
   const endpoints = await discoverLegacyDaemonEndpoints(runtimeDir)
   const remaining: DiscoveredLegacyDaemonEndpoint[] = []
   for (const endpoint of endpoints) {
-    if (
-      currentEndpoint &&
-      endpoint.protocolVersion >= RUST_PTY_HANDOVER_PROTOCOL_VERSION &&
-      (await tryCrossProtocolDaemonHandover({ legacy: endpoint, current: currentEndpoint }))
-    ) {
-      continue
+    if (currentEndpoint && endpoint.protocolVersion >= RUST_PTY_HANDOVER_PROTOCOL_VERSION) {
+      const status = await tryCrossProtocolDaemonHandover({
+        legacy: endpoint,
+        current: currentEndpoint
+      })
+      if (
+        status === 'retired' ||
+        (status === 'unknown' &&
+          !(await probeSocket(endpoint.socketPath)) &&
+          !(await legacyDaemonMayStillRun(runtimeDir, endpoint.protocolVersion)))
+      ) {
+        continue
+      }
     }
     remaining.push(endpoint)
   }

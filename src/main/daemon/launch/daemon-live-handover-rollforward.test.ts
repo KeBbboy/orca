@@ -1,6 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { DaemonConnectionLostError, DaemonRequestTimeoutError } from '../protocol/daemon-errors'
+import { retireLegacyHandoverSource } from './daemon-live-handover-rebind'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveRustPtyHostBinary } from '../../pty/rust-pty-host/rust-pty-binary-path'
 import {
@@ -13,7 +16,10 @@ import { DaemonServer } from '../server/daemon-server'
 import { HandoverImportReceiptCache } from '../server/daemon-handover-receipt-cache'
 import { DaemonClient } from '../transport/client/daemon-client'
 import * as daemonLiveHandoverGate from './daemon-live-handover-gate'
-import { tryCrossProtocolDaemonHandover } from './daemon-live-handover'
+import {
+  tryCrossProtocolDaemonHandover,
+  trySameProtocolDaemonHandover
+} from './daemon-live-handover'
 
 describe.skipIf(process.platform === 'win32')(
   'Live daemon handover pre-claim rejection and post-claim roll-forward (STA-25153)',
@@ -27,6 +33,225 @@ describe.skipIf(process.platform === 'win32')(
         await rm(dir, { recursive: true, force: true }).catch(() => {})
       }
     })
+
+    it.each([
+      'connected',
+      'disconnected',
+      'lost reply',
+      'post-claim disconnect',
+      'pre-claim disconnect'
+    ])(
+      'preserves detached chats and a counting shell on upgrade (%s)',
+      async (scenario) => {
+        if (!(await resolveRustPtyHostBinary())) {
+          return
+        }
+        const dir = await mkdtemp(join(tmpdir(), 'orca-chat-ho-'))
+        tempDirs.push(dir)
+        let claimed = false
+        configureDetachedRustPtyHost(dir, { isOwnedByAnotherDaemon: async () => claimed })
+        const endpoint = (protocolVersion: number) => ({
+          protocolVersion,
+          socketPath: join(dir, `d${protocolVersion}.sock`),
+          tokenPath: join(dir, `d${protocolVersion}.token`)
+        })
+        const legacy = { ...endpoint(73), pidPath: join(dir, 'd73.pid') }
+        const current = endpoint(74)
+        await writeFile(legacy.pidPath, JSON.stringify({ pid: process.pid }))
+        let retired = false
+        const source = new DaemonServer({
+          ...legacy,
+          spawnSubprocess: createPtySubprocess,
+          onIdleShutdown: () => {
+            retired = true
+          }
+        })
+        const target = new DaemonServer({ ...current, spawnSubprocess: createPtySubprocess })
+        const old = new DaemonClient(legacy)
+        const next = new DaemonClient(current)
+        const ownerExecutable = join(dir, 'orca-provider-exec')
+        execFileSync(process.platform === 'darwin' ? 'clang' : 'cc', [
+          '-std=c11',
+          '-O2',
+          resolve(__dirname, '../../../../native/provider-exec/provider-exec.c'),
+          '-o',
+          ownerExecutable
+        ])
+        const spawn = (chatKey: string) =>
+          old.request<{ relayId: string; pid: number }>('relaySpawn', {
+            chatKey,
+            spec: {
+              command: process.execPath,
+              args: [
+                '-e',
+                `process.stdin.on('data', data=>require('fs').appendFileSync('turn',data))`
+              ],
+              cwd: dir,
+              ownerExecutable,
+              env: {}
+            }
+          })
+        const attach = async (relayId: string) =>
+          old.request('relayAttach', { relayId, fromSeq: 0 })
+        const session = { sessionId: 'count', cols: 80, rows: 24 }
+        await source.start()
+        await target.start()
+        try {
+          await old.ensureConnectedWithin(3000)
+          const shell = await old.request<{ pid: number; incarnationId: string }>(
+            'createOrAttach',
+            { ...session, env: { PATH: '/usr/bin:/bin', TERM: 'xterm-256color' } }
+          )
+          let output = ''
+          old.onEvent((event) => {
+            output += JSON.stringify(event)
+          })
+          await old.request('write', {
+            sessionId: 'count',
+            data: 'i=0; while true; do i=$((i+1)); echo count-$i; sleep 0.1; done\n'
+          })
+          await vi.waitFor(() => expect(output).toContain('count-2'), { timeout: 5000 })
+          const idle = await spawn('idle')
+          const active = await spawn('active')
+          await attach(active.relayId)
+          const write = async (data: string) =>
+            old.request('relayWrite', { relayId: active.relayId, data })
+          await write('before')
+          const turn = async () => (await readFile(join(dir, 'turn'), 'utf8')).trim()
+          await vi.waitFor(async () => expect(await turn()).toBe('before'))
+          old.disconnect()
+          await old.ensureConnectedWithin(3000)
+          for (const payload of [
+            undefined,
+            { targetProtocolVersion: 73 },
+            { targetProtocolVersion: 74.5 }
+          ]) {
+            expect(await old.request('exportHandoverState', payload)).toEqual({
+              ok: false,
+              reason: 'provider_relays_active'
+            })
+          }
+          old.disconnect()
+          if (scenario === 'connected') {
+            const result = await trySameProtocolDaemonHandover({
+              ...legacy,
+              runtimeDir: dir,
+              launchStaged: async (socketPath, tokenPath) => {
+                const staged = new DaemonServer({
+                  socketPath,
+                  tokenPath,
+                  protocolVersion: 73,
+                  spawnSubprocess: createPtySubprocess
+                })
+                await staged.start()
+                return { socketPath, tokenPath, shutdown: staged.shutdown, isAlive: () => true }
+              }
+            })
+            expect(result).toBeNull()
+            expect(source.host.listSessions()).toHaveLength(1)
+          }
+          const original = DaemonClient.prototype.request
+          let completions = 0
+          const spy = vi
+            .spyOn(DaemonClient.prototype, 'request')
+            .mockImplementation(async function (
+              this: DaemonClient,
+              type,
+              payload,
+              timeout,
+              signal
+            ) {
+              if (type === 'completeHandoverRetirement') {
+                claimed = true
+                completions++
+                if (scenario === 'post-claim disconnect') {
+                  this.disconnect()
+                  throw new Error('updater stopped')
+                }
+              }
+              const reply = await original.call(this, type, payload, timeout, signal)
+              if (type === 'exportHandoverState' && scenario === 'pre-claim disconnect') {
+                this.disconnect()
+                throw new DaemonConnectionLostError('interrupted')
+              }
+              if (
+                type === 'completeHandoverRetirement' &&
+                scenario === 'lost reply' &&
+                completions === 1
+              ) {
+                throw new DaemonRequestTimeoutError('lost')
+              }
+              return reply
+            })
+          const status = await tryCrossProtocolDaemonHandover({ legacy, current })
+          spy.mockRestore()
+          const aborted = scenario === 'pre-claim disconnect'
+          expect(status).toBe(
+            aborted ? 'skipped' : scenario === 'post-claim disconnect' ? 'unknown' : 'retained'
+          )
+          if (scenario === 'lost reply') {
+            expect(completions).toBe(2)
+            expect(await retireLegacyHandoverSource(old, legacy, 'different-start')).toBe('unknown')
+          }
+          await vi.waitFor(() => expect(source.host.listSessions()).toHaveLength(aborted ? 1 : 0), {
+            timeout: 5000
+          })
+          await old.ensureConnectedWithin(3000)
+          await access(legacy.pidPath)
+          await attach(idle.relayId)
+          await attach(active.relayId)
+          await write('after')
+          await vi.waitFor(async () => expect(await turn()).toBe('before\nafter'))
+          expect(() => process.kill(idle.pid, 0)).not.toThrow()
+          if (!aborted) {
+            await expect(
+              old.request('createOrAttach', { ...session, sessionId: 'new' })
+            ).rejects.toThrow(/temporarily unavailable/)
+            expect(await spawn('new')).toEqual({ refused: 'unavailable' })
+            expect(await old.request('exportHandoverState', { targetProtocolVersion: 74 })).toEqual(
+              { ok: false, reason: 'handover_already_retired' }
+            )
+            expect(await old.request('shutdownIfIdle', undefined)).toEqual({ retiring: false })
+            await next.ensureConnectedWithin(3000)
+          }
+          const owner = aborted ? old : next
+          const attached = await owner.request('createOrAttach', { ...session, attachOnly: true })
+          expect(attached).toMatchObject({
+            isNew: false,
+            pid: shell.pid,
+            incarnationId: shell.incarnationId
+          })
+          output = ''
+          owner.onEvent((event) => {
+            output += JSON.stringify(event)
+          })
+          await vi.waitFor(() => expect(output).toMatch(/count-\d+/), { timeout: 5000 })
+          await owner.request('kill', { sessionId: 'count' })
+          await old.request('relayClose', { relayId: idle.relayId })
+          expect(retired).toBe(false)
+          if (scenario === 'disconnected') {
+            old.disconnect()
+            await vi.waitFor(() => expect(source['connections'].size).toBe(0))
+            await source['relays'].close(active.relayId, undefined)
+          } else {
+            expect(await old.request('relayClose', { relayId: active.relayId })).toEqual({
+              closed: true
+            })
+          }
+          if (!aborted) {
+            await vi.waitFor(() => expect(retired).toBe(true), { timeout: 5000 })
+            await expect(access(legacy.tokenPath)).rejects.toThrow()
+          }
+        } finally {
+          vi.restoreAllMocks()
+          old.disconnect()
+          next.disconnect()
+          await target.shutdown()
+          await source.shutdown()
+        }
+      },
+      30000
+    )
 
     it('keeps all live sessions on the old daemon when handover import fails before the claim', async () => {
       const bin = await resolveRustPtyHostBinary()
@@ -127,7 +352,7 @@ describe.skipIf(process.platform === 'win32')(
           legacy: { protocolVersion: 69, socketPath: sock69, tokenPath: tok69, pidPath: pid69 },
           current: { protocolVersion: 70, socketPath: sock70, tokenPath: tok70 }
         })
-        expect(migrated).toBe(false)
+        expect(migrated).toBe('skipped')
         expect(daemonA.host.listSessions()).toHaveLength(1)
         expect(daemonC.host.listSessions()).toHaveLength(0)
 
@@ -350,7 +575,7 @@ describe.skipIf(process.platform === 'win32')(
           legacy: { protocolVersion: 69, socketPath: sock69, tokenPath: tok69, pidPath: pid69 },
           current: { protocolVersion: 70, socketPath: sock70, tokenPath: tok70 }
         })
-        expect(migrated).toBe(true)
+        expect(migrated).toBe('retired')
         expect(resumeCalls).toBe(2)
         expect(claimCalls).toBe(1)
         expect(daemonA.host.listSessions()).toHaveLength(0)

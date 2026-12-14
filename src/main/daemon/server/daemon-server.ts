@@ -62,7 +62,7 @@ export class DaemonServer {
   private stopStreamBacklogProbe: () => void = () => {}
   private readonly terminalPolicy: HostTerminalPolicy
   private terminalPolicyNonce = ''
-  private readonly handover = new DaemonHandoverController()
+  private readonly handover: DaemonHandoverController
   private readonly handoverCtx: ReturnType<typeof buildDaemonHandoverContext>
 
   constructor(options: DaemonServerOptions) {
@@ -105,16 +105,15 @@ export class DaemonServer {
       options.preparePtySpawn ?? (() => Promise.resolve())
     )
     const protocolVersion = options.protocolVersion ?? PROTOCOL_VERSION
+    this.handover = new DaemonHandoverController(protocolVersion)
     const hasIdentity = protocolVersion >= CLEAN_DISCONNECT_PROTOCOL_VERSION
     const launchNonce = options.launchNonce ?? (hasIdentity ? randomUUID() : null)
     const startedAtMs =
       options.startedAtMs ?? (hasIdentity ? Date.now() - process.uptime() * 1000 : null)
     this.terminalPolicyNonce = launchNonce ?? randomUUID()
     const token = randomUUID()
-    const acceptsWork = () =>
-      this.lifecycle.isAcceptingWork() &&
-      !this.endpoint.hasLostOwnership() &&
-      !this.handover.isExporting
+    const canAdmit = () => this.lifecycle.isAcceptingWork() && this.handover.acceptsNewWork
+    const acceptsWork = () => canAdmit() && !this.endpoint.hasLostOwnership()
     this.providerWork = {
       providerSpawn: options.providerSpawn === true,
       acceptsProviderWork: acceptsWork
@@ -198,6 +197,7 @@ export class DaemonServer {
       endpoint: this.endpoint,
       log: this.log,
       isIdle: () => this.isIdle(),
+      isDraining: () => this.handover.isDrainingForRelays,
       disposeResources: () => this.disposeResources(),
       onIdleShutdown: options.onIdleShutdown ?? (() => {}),
       onRpcShutdown: options.onRpcShutdown ?? (() => {}),
@@ -214,7 +214,7 @@ export class DaemonServer {
       transientFactRelay: this.transientFactRelay,
       streamDataBatcher: this.streamDataBatcher,
       log: this.log,
-      isAcceptingWork: () => this.lifecycle.isAcceptingWork() && !this.handover.isExporting,
+      isAcceptingWork: canAdmit,
       requestEndpointRetirement: () => this.endpoint.requestRetirementForLoss(),
       reevaluateIdleShutdown: () => this.lifecycle.reevaluateIdleShutdown(),
       hostTerminalUsage: () => this.automaticWork.gate.hostTerminalUsage()
@@ -266,7 +266,7 @@ export class DaemonServer {
       !this.handover.isExporting &&
       !this.handover.hasInFlightImport &&
       !this.host.hasLiveSessions() &&
-      (this.endpoint.lost || noClients) &&
+      (this.endpoint.lost || noClients || this.handover.isDrainingForRelays) &&
       this.relays.idle()
     )
   }
