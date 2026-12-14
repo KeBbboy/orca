@@ -146,6 +146,7 @@ export async function createLegacyDaemonAdapters(
       })
       if (
         status === 'retired' ||
+        status === 'retained' ||
         (status === 'unknown' &&
           !(await probeSocket(endpoint.socketPath)) &&
           !(await legacyDaemonMayStillRun(runtimeDir, endpoint.protocolVersion)))

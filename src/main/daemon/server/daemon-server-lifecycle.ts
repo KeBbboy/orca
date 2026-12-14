@@ -32,7 +32,7 @@ export class DaemonServerLifecycle {
   private state: 'running' | 'idle-shutdown-pending' | 'shutting-down' = 'running'
   private initialAdoptionTimer: unknown = null
   private initialAdoptionDeadlineMs: number | null = null
-  private protectedHostPid: number | null | undefined
+  private hostRelease?: Promise<void>
   private retirementRequested = false
   private rebindInFlight = false
   private shutdownPromise: Promise<void> | null = null
@@ -198,7 +198,7 @@ export class DaemonServerLifecycle {
 
   beginOrdinaryShutdownFence(): Promise<void> {
     this.options.onShutdownRequested()
-    if (this.protectedHostPid !== undefined) {
+    if (this.hostRelease) {
       this.options.onParkWithoutExit?.()
     }
     this.state = 'shutting-down'
@@ -226,8 +226,18 @@ export class DaemonServerLifecycle {
     )
   }
   protectAdoptedHost(pid: number | null): void {
-    this.protectedHostPid = pid
     this.options.onParkWithoutExit?.()
+    this.hostRelease ??= this.retryHostRelease(pid)
+  }
+
+  private async retryHostRelease(pid: number | null): Promise<void> {
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 5000))
+    } while (
+      !releaseHostProcessKillOnCloseJob() &&
+      (pid === null || inspectProcessLiveness(pid).status !== 'exited')
+    )
+    this.hostRelease = undefined
   }
 
   retireAfterIdleReply(clientId: string, requestId: string, socket: Socket): void {
@@ -273,13 +283,7 @@ export class DaemonServerLifecycle {
       this.pendingShutdownReplies.clear()
       await serverClose
     } finally {
-      const pid = this.protectedHostPid
-      while (pid !== undefined && !releaseHostProcessKillOnCloseJob()) {
-        if (pid !== null && inspectProcessLiveness(pid).status === 'exited') {
-          break
-        }
-        await new Promise((resolve) => setTimeout(resolve, 5000))
-      }
+      await this.hostRelease
     }
   }
 

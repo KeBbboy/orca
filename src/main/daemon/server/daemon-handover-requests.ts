@@ -9,7 +9,6 @@ import type { CompleteHandoverRetirementResult } from '../protocol/daemon-handov
 import type { DaemonRequest } from '../protocol/daemon-rpc-contract'
 import {
   abortTerminalHostHandover,
-  canImportTerminalHostHandover,
   detachTerminalHostSessionsForHandover,
   exportTerminalHostHandover
 } from '../terminal-host/terminal-host-handover'
@@ -54,8 +53,8 @@ export class DaemonHandoverController {
     return this.state === 'retired'
   }
 
-  get hasInFlightImport(): boolean {
-    return this.importReceipts.busy
+  get busy(): boolean {
+    return this.isExporting || this.importReceipts.busy
   }
 
   answer(
@@ -64,16 +63,7 @@ export class DaemonHandoverController {
     ctx: DaemonHandoverContext
   ): Promise<unknown> | null {
     if (request.type === 'canImportHandover') {
-      const reason = !this.acceptsNewWork
-        ? ('handover_export_in_progress' as const)
-        : this.hasInFlightImport
-          ? ('handover_import_in_progress' as const)
-          : ctx.admission().inFlight > 0
-            ? ('spawns_in_flight' as const)
-            : null
-      return Promise.resolve(
-        reason ? { ok: false as const, reason } : canImportTerminalHostHandover(ctx.hostHandover())
-      )
+      return Promise.resolve(this.importReceipts.canImport(ctx, this.acceptsNewWork))
     }
     if (request.type === 'exportHandoverState') {
       return this.exportState(clientId, ctx, request.payload?.targetProtocolVersion)
@@ -82,6 +72,10 @@ export class DaemonHandoverController {
       return this.abortState(ctx)
     }
     if (request.type === 'importHandoverState') {
+      const receipt = this.importReceipts.get(request.payload.bundlePath)
+      if (receipt) {
+        return receipt
+      }
       return this.acceptsNewWork
         ? this.importReceipts.importState(request.payload, ctx)
         : Promise.reject(new Error('Handover export or retirement in progress'))
@@ -93,9 +87,7 @@ export class DaemonHandoverController {
       return this.rebind(request.payload, ctx)
     }
     if (request.type === 'shutdownIfIdle') {
-      return this.isExporting || this.hasInFlightImport
-        ? Promise.resolve({ retiring: false })
-        : null
+      return this.busy ? Promise.resolve({ retiring: false }) : null
     }
     return null
   }
@@ -157,7 +149,7 @@ export class DaemonHandoverController {
     const decline =
       this.isRetired || this.isDrainingForRelays
         ? 'handover_already_retired'
-        : this.hasInFlightImport
+        : this.importReceipts.busy
           ? 'handover_import_in_progress'
           : this.isExporting
             ? 'handover_already_in_progress'
@@ -178,7 +170,11 @@ export class DaemonHandoverController {
     this.exportingCtx = ctx
     this.exportedRustClient = getActiveRustPtyHostClient()
     try {
-      const result = await exportTerminalHostHandover(ctx.hostHandover(), dirname(ctx.tokenPath()))
+      const result = await exportTerminalHostHandover(
+        ctx.hostHandover(),
+        dirname(ctx.tokenPath()),
+        !ctx.relays().idle()
+      )
       if (!this.isExporting || generation !== this.exportGeneration) {
         return { ok: false, reason: 'handover_aborted' }
       }
@@ -287,6 +283,7 @@ export class DaemonHandoverController {
     this.retirement = Promise.resolve().then(
       async (): Promise<CompleteHandoverRetirementResult> => {
         if (firstCommit) {
+          ctx.stopHostTerminals()
           detachTerminalHostSessionsForHandover(ctx.hostHandover())
           if (exportedClient && getActiveRustPtyHostClient() === exportedClient) {
             await detachSharedRustPtyHostClient().catch(() => {})
@@ -308,7 +305,7 @@ export class DaemonHandoverController {
     payload: { socketPath: string; tokenPath: string; pidPath?: string },
     ctx: DaemonHandoverContext
   ): Promise<{ rebound: true }> {
-    if (this.hasInFlightImport) {
+    if (this.importReceipts.busy) {
       return Promise.reject(new Error('Handover import still in progress'))
     }
     return ctx.rebindEndpoint(payload).then(() => {

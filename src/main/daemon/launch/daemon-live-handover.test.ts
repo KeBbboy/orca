@@ -102,8 +102,21 @@ describe.skipIf(process.platform === 'win32')(
         }
       )
 
-      // Freeze streaming at an exact causal barrier.
-      await ctrlA.prepareHandover()
+      // An importer still validating the previous bundle must lose even if export restarts.
+      await ctrlA.prepareHandover('abandoned')
+      await ctrlA.abortHandover()
+      const staleClaim = () =>
+        RustPtyHostClient.connectDetached({
+          endpoint,
+          binaryPath: bin,
+          claimController: true,
+          handoverId: 'abandoned',
+          onClosed: () => {}
+        })
+      await expect(staleClaim()).rejects.toThrow('handover_expired')
+      expect(await ctrlA.ping()).toBe(true)
+      await ctrlA.prepareHandover('next')
+      await expect(staleClaim()).rejects.toThrow('handover_expired')
       // Trigger output on shellA and release fastA while Rust is buffering.
       shellA.write(`printf "BUFFERED_LINE_99\\n"; touch "${shellDoneMarker}"\n`)
       await writeFile(fastGoMarker, 'go')
@@ -126,6 +139,7 @@ describe.skipIf(process.platform === 'win32')(
         endpoint,
         binaryPath: bin,
         claimController: true,
+        handoverId: 'next',
         startBuffered: true,
         onClosed: () => {}
       })

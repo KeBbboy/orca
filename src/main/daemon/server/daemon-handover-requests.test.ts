@@ -18,7 +18,7 @@ function handoverFixture<T>(value: unknown): T {
   return value as T
 }
 
-async function exporting() {
+async function exporting(importFirst = false) {
   const controller = new DaemonHandoverController(73)
   const client = { hostPid: 123, isClosed: false }
   vi.spyOn(backend, 'getActiveRustPtyHostClient').mockReturnValue(
@@ -60,11 +60,29 @@ async function exporting() {
     tokenPath: () => 'token',
     log: createNoopDaemonFileLog,
     hostHandover: () => ({ sessions }),
+    stopHostTerminals: () => {},
     relays: () => ({ idle: () => idle }),
     lifecycle: () => lifecycle,
     admission: () => ({ inFlight: 0 }),
     connections: () => ({ size: 1, get: () => ({}), hasOnlyTransportsFor: () => true })
   })
+  const importBundle = (bundlePath: string) =>
+    controller.answer(
+      {
+        type: 'importHandoverState',
+        id: 'import',
+        payload: { bundlePath, rustHostEndpoint: { socketPath: 's', tokenPath: 't', pidPath: 'p' } }
+      },
+      'caller',
+      ctx
+    )
+  if (importFirst) {
+    vi.spyOn(terminal, 'importTerminalHostHandover').mockResolvedValueOnce({
+      importedCount: 2,
+      failedCount: 1
+    })
+    await importBundle('prior')
+  }
   await controller.answer(
     { type: 'exportHandoverState', id: 'export', payload: { targetProtocolVersion: 74 } },
     'caller',
@@ -73,6 +91,7 @@ async function exporting() {
   const complete = () =>
     controller.answer({ type: 'completeHandoverRetirement', id: 'finish' }, 'caller', ctx)
   return {
+    importBundle,
     controller,
     client,
     lifecycle,
@@ -87,6 +106,20 @@ async function exporting() {
     onExit
   }
 }
+
+it('replays a committed import through export, chat drain and retirement while refusing new bundles', async () => {
+  const f = await exporting(true)
+  const replay = async () => {
+    expect(await f.importBundle('prior')).toEqual({ ok: true, importedCount: 2, failedCount: 1 })
+    await expect(f.importBundle('new')).rejects.toThrow('Handover export or retirement in progress')
+  }
+  await replay()
+  await f.complete()
+  await replay()
+  f.drain()
+  await f.complete()
+  await replay()
+})
 
 it('joins concurrent completions and notices the last chat draining during detach without another event', async () => {
   const f = await exporting()
@@ -135,6 +168,22 @@ it('retains chats after the closed controller ownership check exhausts its lease
   expect(f.exited()).toBe(false)
   f.drain()
   expect(await f.complete()).toEqual({ retiring: true })
+})
+
+it('releases a transiently stuck Windows job before the last chat drains', async () => {
+  vi.useFakeTimers()
+  const f = await exporting()
+  vi.spyOn(jobs, 'releaseHostProcessKillOnCloseJob')
+    .mockReturnValueOnce(false)
+    .mockReturnValue(true)
+  await f.complete()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(f.exited()).toBe(false)
+  f.drain()
+  f.lifecycle.reevaluateIdleShutdown()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.deadline()).toBe(true)
+  expect(f.exited()).toBe(true)
 })
 
 it.each(['idle', 'rpc', 'signal'])(

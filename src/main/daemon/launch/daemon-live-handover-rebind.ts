@@ -115,11 +115,6 @@ export async function retireLegacyHandoverSource(
   if (reply?.retiring !== true) {
     return reply?.retainedForChats ? 'retained' : 'unknown'
   }
-  await removePathsBestEffort([
-    legacy.pidPath,
-    legacy.tokenPath,
-    ...(process.platform !== 'win32' ? [legacy.socketPath] : [])
-  ])
   return 'retired'
 }
 

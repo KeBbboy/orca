@@ -153,6 +153,7 @@ export class DaemonServer {
       log: this.log,
       streamDataBatcher: this.streamDataBatcher,
       isAcceptingWork: () => this.lifecycle.isAcceptingWork(),
+      isRetainedForChats: () => this.handover.isDrainingForRelays,
       onTransportChanged: () => this.lifecycle.reevaluateIdleShutdown(),
       onConnectionAccepted: () => this.lifecycle.onConnectionAccepted(),
       onAuthenticatedPair: () => {
@@ -263,8 +264,7 @@ export class DaemonServer {
     const noClients = this.connections.transportCount === 0 && this.connections.size === 0
     return (
       this.admission.inFlight === 0 &&
-      !this.handover.isExporting &&
-      !this.handover.hasInFlightImport &&
+      !this.handover.busy &&
       !this.host.hasLiveSessions() &&
       (this.endpoint.lost || noClients || this.handover.isDrainingForRelays) &&
       this.relays.idle()

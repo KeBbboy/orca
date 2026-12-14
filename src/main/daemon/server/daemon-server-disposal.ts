@@ -57,6 +57,7 @@ export function buildDaemonHandoverContext(
 ) {
   return {
     hostHandover: () => deps.host.getHandoverAccess(),
+    stopHostTerminals: automaticWork.gate.stopHostTerminals,
     connections: () => deps.connections,
     admission: () => deps.admission,
     relays: () => deps.relays,

@@ -1,5 +1,8 @@
 import { dirname } from 'node:path'
-import { importTerminalHostHandover } from '../terminal-host/terminal-host-handover'
+import {
+  canImportTerminalHostHandover,
+  importTerminalHostHandover
+} from '../terminal-host/terminal-host-handover'
 import type { DaemonFileLog } from '../observability/daemon-file-log'
 import type {
   ImportHandoverStateRequest,
@@ -13,6 +16,7 @@ import type { DaemonTerminalAdmission } from './daemon-terminal-admission'
 
 export type DaemonHandoverContext = {
   hostHandover: () => TerminalHostHandoverAccess
+  stopHostTerminals: () => void
   connections: () => DaemonClientConnections
   admission: () => DaemonTerminalAdmission
   relays: () => ProviderRelayHost
@@ -39,14 +43,22 @@ export class HandoverImportReceiptCache {
     return this.inFlight !== null
   }
 
+  canImport(ctx: DaemonHandoverContext, acceptsNewWork: boolean) {
+    if (!acceptsNewWork) {
+      return { ok: false, reason: 'handover_export_in_progress' } as const
+    }
+    if (this.busy) {
+      return { ok: false, reason: 'handover_import_in_progress' } as const
+    }
+    return ctx.admission().inFlight > 0
+      ? ({ ok: false, reason: 'spawns_in_flight' } as const)
+      : canImportTerminalHostHandover(ctx.hostHandover())
+  }
+
   importState(
     payload: ImportHandoverStateRequest['payload'],
     ctx: DaemonHandoverContext
   ): Promise<ImportHandoverReply> {
-    const existing = this.get(payload.bundlePath)
-    if (existing) {
-      return existing
-    }
     if (this.busy) {
       return Promise.reject(new Error('Handover import already in progress'))
     }

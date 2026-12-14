@@ -12,6 +12,12 @@ import {
 } from '../../pty/rust-pty-host/pty-backend'
 import { RustPtyHostClient } from '../../pty/rust-pty-host/rust-pty-host-client'
 import { createPtySubprocess } from '../pty-subprocess/pty-subprocess'
+import { HostTerminalPolicy } from '../admission/host-terminal-policy'
+import { HostTerminalLedger } from '../admission/host-terminal-ledger'
+import {
+  createLegacyDaemonAdapters,
+  discoverRelayDaemonVersions
+} from '../providers/routing/daemon-legacy-adapters'
 import { DaemonServer } from '../server/daemon-server'
 import { HandoverImportReceiptCache } from '../server/daemon-handover-receipt-cache'
 import { DaemonClient } from '../transport/client/daemon-client'
@@ -52,21 +58,38 @@ describe.skipIf(process.platform === 'win32')(
         configureDetachedRustPtyHost(dir, { isOwnedByAnotherDaemon: async () => claimed })
         const endpoint = (protocolVersion: number) => ({
           protocolVersion,
-          socketPath: join(dir, `d${protocolVersion}.sock`),
-          tokenPath: join(dir, `d${protocolVersion}.token`)
+          socketPath: join(dir, `daemon-v${protocolVersion}.sock`),
+          tokenPath: join(dir, `daemon-v${protocolVersion}.token`)
         })
-        const legacy = { ...endpoint(73), pidPath: join(dir, 'd73.pid') }
+        const legacy = { ...endpoint(73), pidPath: join(dir, 'daemon-v73.pid') }
         const current = endpoint(74)
         await writeFile(legacy.pidPath, JSON.stringify({ pid: process.pid }))
         let retired = false
+        const ledgerDir = join(dir, 'terminals')
+        const policy = () => new HostTerminalPolicy(null, { ORCA_DAEMON_MAX_HOST_TERMINALS: '2' })
         const source = new DaemonServer({
           ...legacy,
+          hostTerminalLedgerDir: ledgerDir,
+          terminalLimitPolicy: policy(),
           spawnSubprocess: createPtySubprocess,
           onIdleShutdown: () => {
             retired = true
           }
         })
-        const target = new DaemonServer({ ...current, spawnSubprocess: createPtySubprocess })
+        const target = new DaemonServer({
+          ...current,
+          spawnSubprocess: createPtySubprocess,
+          terminalLimitPolicy: policy()
+        })
+        // Both test servers share one Node process. Give the second ledger a distinct live PID.
+        Object.assign(target.automaticWork.gate['host'], {
+          ledger: new HostTerminalLedger({
+            dir: ledgerDir,
+            pid: process.ppid,
+            maxTerminals: 2,
+            log: () => {}
+          })
+        })
         const old = new DaemonClient(legacy)
         const next = new DaemonClient(current)
         const ownerExecutable = join(dir, 'orca-provider-exec')
@@ -132,7 +155,10 @@ describe.skipIf(process.platform === 'win32')(
             })
           }
           old.disconnect()
+          vi.spyOn(daemonLiveHandoverGate, 'liveHandoverDeclineReason').mockResolvedValue(null)
           if (scenario === 'connected') {
+            const requests = vi.spyOn(DaemonClient.prototype, 'request')
+            let stagedStarted = false
             const result = await trySameProtocolDaemonHandover({
               ...legacy,
               runtimeDir: dir,
@@ -144,9 +170,18 @@ describe.skipIf(process.platform === 'win32')(
                   spawnSubprocess: createPtySubprocess
                 })
                 await staged.start()
+                stagedStarted = true
                 return { socketPath, tokenPath, shutdown: staged.shutdown, isAlive: () => true }
               }
             })
+            expect(stagedStarted).toBe(true)
+            const index = requests.mock.calls.findIndex(([type]) => type === 'exportHandoverState')
+            expect(index).toBeGreaterThanOrEqual(0)
+            expect(await requests.mock.results[index].value).toEqual({
+              ok: false,
+              reason: 'provider_relays_active'
+            })
+            requests.mockRestore()
             expect(result).toBeNull()
             expect(source.host.listSessions()).toHaveLength(1)
           }
@@ -213,6 +248,27 @@ describe.skipIf(process.platform === 'win32')(
             )
             expect(await old.request('shutdownIfIdle', undefined)).toEqual({ retiring: false })
             await next.ensureConnectedWithin(3000)
+            if (scenario === 'connected') {
+              expect(old.getDaemonIdentity()?.retainedForChats).toBe(true)
+              vi.mocked(daemonLiveHandoverGate.liveHandoverDeclineReason).mockResolvedValueOnce(
+                'host already gone'
+              )
+              expect(await createLegacyDaemonAdapters(dir, dir, current)).toEqual([])
+              const relays = await discoverRelayDaemonVersions(
+                dir,
+                new Set([74]),
+                74,
+                async () => false
+              )
+              expect(relays.versions).toContain(73)
+              expect(
+                await next.request('createOrAttach', { ...session, sessionId: 'second' })
+              ).toMatchObject({
+                isNew: true,
+                hostTerminalUsage: { terminalsInUse: 2, maxTerminals: 2 }
+              })
+              await next.request('kill', { sessionId: 'second' })
+            }
           }
           const owner = aborted ? old : next
           const attached = await owner.request('createOrAttach', { ...session, attachOnly: true })

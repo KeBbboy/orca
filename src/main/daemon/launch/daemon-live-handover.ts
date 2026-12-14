@@ -236,10 +236,6 @@ export async function tryCrossProtocolDaemonHandover(params: {
     runtimeDir: dirname(legacy.tokenPath),
     daemonPidPath: legacy.pidPath
   })
-  if (declineReason) {
-    logKeepingRunningDaemon(declineReason)
-    return 'skipped'
-  }
   if (
     !Number.isSafeInteger(current.protocolVersion) ||
     current.protocolVersion <= legacy.protocolVersion ||
@@ -257,8 +253,15 @@ export async function tryCrossProtocolDaemonHandover(params: {
   try {
     await Promise.all([
       legacyClient.ensureConnectedWithin(timeouts.connectTimeoutMs),
-      currentClient.ensureConnectedWithin(timeouts.connectTimeoutMs)
+      declineReason ? undefined : currentClient.ensureConnectedWithin(timeouts.connectTimeoutMs)
     ])
+    if (legacyClient.getDaemonIdentity()?.retainedForChats) {
+      return 'retained'
+    }
+    if (declineReason) {
+      logKeepingRunningDaemon(declineReason)
+      return 'skipped'
+    }
     if (!canHandOverWindowsSource(legacyClient)) {
       logKeepingRunningDaemon(describeHandoverDeclineReason('windows_host_job_unreleasable'))
       return 'skipped'
