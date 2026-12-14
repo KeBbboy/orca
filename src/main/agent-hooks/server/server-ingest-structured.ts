@@ -101,7 +101,8 @@ export abstract class AgentHookServerIngestStructured extends AgentHookServerIng
       ...(summary.awaitsAnswer ? { awaitsAnswer: summary.awaitsAnswer } : {}),
       ...(summary.attentionAsksOnlyQuestions
         ? { attentionAsksOnlyQuestions: summary.attentionAsksOnlyQuestions }
-        : {})
+        : {}),
+      ...(summary.usageLimitContinue ? { usageLimitContinue: summary.usageLimitContinue } : {})
     })
     const { state, workingMode } = agentStatus
     // Journal dates preserve main-agent continuity across republishing after restart.
