@@ -95,15 +95,19 @@ export async function retireLegacyHandoverSource(
   try {
     reply = await complete(legacyClient)
   } catch (error) {
-    if (!launchNonce || !isAmbiguousTransportError(error)) {
+    if (!launchNonce || (legacyClient.isConnected() && !isAmbiguousTransportError(error))) {
       return 'unknown'
     }
     legacyClient.disconnect()
     const retry = new DaemonClient(legacy)
     try {
       await retry.ensureConnectedWithin(3_000)
-      if (retry.getDaemonIdentity()?.launchNonce !== launchNonce) {
+      const identity = retry.getDaemonIdentity()
+      if (identity?.launchNonce !== launchNonce) {
         return 'unknown'
+      }
+      if (identity.retainedForChats) {
+        return 'retained'
       }
       reply = await complete(retry)
     } catch {

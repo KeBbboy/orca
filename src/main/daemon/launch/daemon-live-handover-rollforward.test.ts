@@ -62,6 +62,7 @@ describe.skipIf(process.platform === 'win32')(
         }
         const dir = await mkdtemp(join(tmpdir(), 'orca-chat-ho-'))
         tempDirs.push(dir)
+        const interrupted = scenario === 'post-claim disconnect'
         let claimed = false
         configureDetachedRustPtyHost(dir, { isOwnedByAnotherDaemon: async () => claimed })
         const endpoint = (protocolVersion: number) => ({
@@ -71,12 +72,14 @@ describe.skipIf(process.platform === 'win32')(
         })
         const legacy = { ...endpoint(73), pidPath: join(dir, 'daemon-v73.pid') }
         const current = endpoint(74)
-        await writeFile(legacy.pidPath, JSON.stringify({ pid: process.pid }))
+        const launchNonce = 'source'
+        await writeFile(legacy.pidPath, JSON.stringify({ pid: process.pid, launchNonce }))
         let retired = false
         const ledgerDir = join(dir, 'terminals')
         const policy = () => new HostTerminalPolicy(null, { ORCA_DAEMON_MAX_HOST_TERMINALS: '2' })
         const source = new DaemonServer({
           ...legacy,
+          launchNonce,
           hostTerminalLedgerDir: ledgerDir,
           terminalLimitPolicy: policy(),
           spawnSubprocess: createPtySubprocess,
@@ -233,12 +236,12 @@ describe.skipIf(process.platform === 'win32')(
               signal
             ) {
               if (type === 'completeHandoverRetirement') {
-                claimed = true
                 completions++
-                if (scenario === 'post-claim disconnect') {
+                if (interrupted && completions === 1) {
                   this.disconnect()
                   throw new Error('updater stopped')
                 }
+                claimed = true
               }
               const reply = await original.call(this, type, payload, timeout, signal)
               if (type === 'exportHandoverState' && scenario === 'pre-claim disconnect') {
@@ -247,21 +250,23 @@ describe.skipIf(process.platform === 'win32')(
               }
               if (
                 type === 'completeHandoverRetirement' &&
-                scenario === 'lost reply' &&
-                completions === 1
+                (scenario === 'lost reply' || interrupted)
               ) {
                 throw new DaemonRequestTimeoutError('lost')
               }
               return reply
             })
-          const status = await tryCrossProtocolDaemonHandover({ legacy, current })
-          spy.mockRestore()
           const aborted = scenario === 'pre-claim disconnect'
-          expect(status).toBe(
-            aborted ? 'skipped' : scenario === 'post-claim disconnect' ? 'unknown' : 'retained'
-          )
+          const retained = new Set<DaemonClient>()
+          if (aborted) {
+            expect(await tryCrossProtocolDaemonHandover({ legacy, current })).toBe('skipped')
+          } else {
+            expect(await createLegacyDaemonAdapters(dir, dir, current, retained)).toEqual([])
+            expect(retained.size).toBe(1)
+            expect(completions).toBe(interrupted ? 2 : 1)
+          }
+          spy.mockRestore()
           if (scenario === 'lost reply') {
-            expect(completions).toBe(2)
             expect(await retireLegacyHandoverSource(old, legacy, 'different-start')).toBe('unknown')
           }
           await vi.waitFor(() => expect(source.host.listSessions()).toHaveLength(aborted ? 1 : 0), {
@@ -284,14 +289,15 @@ describe.skipIf(process.platform === 'win32')(
             )
             expect(await old.request('shutdownIfIdle', undefined)).toEqual({ retiring: false })
             await next.ensureConnectedWithin(3000)
+            if (interrupted) {
+              await connectRetainedRelays(dir, retained)
+              expect([...retained][0]?.getDaemonIdentity()?.retainedForChats).toBe(true)
+            }
             if (scenario === 'connected') {
-              expect(old.getDaemonIdentity()?.retainedForChats).toBe(true)
               vi.mocked(daemonLiveHandoverGate.liveHandoverDeclineReason).mockResolvedValueOnce(
                 'host already gone'
               )
-              const retained = new Set<DaemonClient>()
-              const adapters = await createLegacyDaemonAdapters(dir, dir, current, retained)
-              expect(adapters).toEqual([])
+              expect(await createLegacyDaemonAdapters(dir, dir, current)).toEqual([])
               const instance = old.getDaemonIdentity()!.launchNonce
               old.disconnect()
               await connectRetainedRelays(dir, retained)
@@ -301,11 +307,6 @@ describe.skipIf(process.platform === 'win32')(
                 retained
               )
               try {
-                expect(
-                  getProviderRelayHostClients().some(
-                    (c) => c.getDaemonIdentity()?.launchNonce === instance
-                  )
-                ).toBe(true)
                 const relay = await providerRelayInstanceClient(
                   async () => getProviderRelayHostClients(),
                   instance,
@@ -355,6 +356,9 @@ describe.skipIf(process.platform === 'win32')(
           if (!aborted) {
             await vi.waitFor(() => expect(retired).toBe(true), { timeout: 5000 })
             await expect(access(legacy.tokenPath)).rejects.toThrow()
+            if (interrupted) {
+              await vi.waitFor(() => expect(retained.size).toBe(0))
+            }
           }
         } finally {
           vi.restoreAllMocks()

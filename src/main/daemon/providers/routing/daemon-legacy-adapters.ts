@@ -142,10 +142,18 @@ export async function createLegacyDaemonAdapters(
   const remaining: DiscoveredLegacyDaemonEndpoint[] = []
   for (const endpoint of endpoints) {
     if (currentEndpoint && endpoint.protocolVersion >= RUST_PTY_HANDOVER_PROTOCOL_VERSION) {
-      const status = await tryCrossProtocolDaemonHandover({
+      let status = await tryCrossProtocolDaemonHandover({
         legacy: endpoint,
         current: currentEndpoint
       })
+      if (status === 'unknown') {
+        const probe = new DaemonClient(endpoint)
+        await probe.ensureConnectedWithin(3000).catch(() => {})
+        if (probe.getDaemonIdentity()?.retainedForChats) {
+          status = 'retained'
+        }
+        probe.disconnect()
+      }
       if (status === 'retained') {
         retained.add(new DaemonClient(endpoint))
         continue
