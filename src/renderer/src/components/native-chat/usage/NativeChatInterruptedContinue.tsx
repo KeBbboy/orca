@@ -226,20 +226,19 @@ export function useNativeChatInterruptedContinuation(input: {
       continueAvailable,
       offeredTurnItemId: offered,
       continueNow,
-      // While another account may take the turn over (or already can with auto-continue off), hide the card.
+      // While another account may take the turn over (or already can with auto-continue off), hide the card and limit notice.
       usageLimitCut:
         input.isWorking || switchHold || clearedByMove ? null : unresolvedUsageLimitCut,
       usageLimitTurnItemId: switchHold || clearedByMove ? null : usageLimitTurnItemId,
-      currentTurnItemId: input.isWorking || switchHold ? null : currentTurnItemId,
+      currentTurnItemId: input.isWorking || switchHold || clearedByMove ? null : currentTurnItemId,
       usageLimitSwitchHold: switchHold ? unresolvedUsageLimitCut : null,
       usageLimitMovedNotice:
-        !input.isWorking &&
-        !switchHold &&
-        usageLimitMoved &&
-        usageLimitMovedTo &&
-        unresolvedUsageLimitCut &&
-        !hasMovedNote
-          ? { turnItemId: unresolvedUsageLimitCut.turnItemId, account: usageLimitMovedTo }
+        !input.isWorking && !switchHold && clearedByMove && unresolvedUsageLimitCut
+          ? {
+              turnItemId: unresolvedUsageLimitCut.turnItemId,
+              ...(usageLimitMovedTo ? { account: usageLimitMovedTo } : {}),
+              showDivider: !hasMovedNote && Boolean(usageLimitMovedTo)
+            }
           : null,
       usageLimitAutoContinue,
       usageLimitAutoContinueUnavailable,
@@ -263,7 +262,6 @@ export function useNativeChatInterruptedContinuation(input: {
       currentTurnItemId,
       switchHold,
       clearedByMove,
-      usageLimitMoved,
       usageLimitMovedTo,
       hasMovedNote,
       usageLimitAutoContinue,

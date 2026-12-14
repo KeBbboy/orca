@@ -30,12 +30,28 @@ export function NativeChatSwitchingAccountsLine({ agent }: { agent: string }) {
     if (!movedNotice) {
       return null
     }
+    const agentName = structuredAgentLabel(agent)
     return (
-      <NativeChatAutomaticSwitchDivider
-        label={t('components.native-chat.notices.automaticSwitchMoved', 'Moved to {{account}}', {
-          account: movedNotice.account
-        })}
-      />
+      <div className="flex flex-col gap-2">
+        {movedNotice.showDivider && movedNotice.account ? (
+          <NativeChatAutomaticSwitchDivider
+            label={t(
+              'components.native-chat.notices.automaticSwitchMoved',
+              'Moved to {{account}}',
+              {
+                account: movedNotice.account
+              }
+            )}
+          />
+        ) : null}
+        <p className="min-w-0 max-w-full select-text text-sm text-chat-foreground-faint [overflow-wrap:anywhere]">
+          {t(
+            'components.native-chat.usageLimitActions.statusCanContinueNow',
+            '{{agent}} can continue now.',
+            { agent: agentName }
+          )}
+        </p>
+      </div>
     )
   }
   const agentName = structuredAgentLabel(agent)
