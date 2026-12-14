@@ -8,6 +8,7 @@ import { clearVersionManagerShimCache } from '../../../shared/shell/command-reso
 import { resolveAgainAfterRefreshOnMissingProgram } from './structured-agent-command-resolution'
 import {
   buildRelayShCommandLookupScript,
+  mergeRelayLoginEnv,
   parseRelayLoginEnv
 } from '../../../wsl-guest/commands/relay-command-env'
 
@@ -32,7 +33,7 @@ afterEach(async () => {
   }
 })
 
-describe('structured-agent-shim-guard', () => {
+describe.skipIf(process.platform === 'win32')('structured-agent-shim-guard', () => {
   it('refuses stock inactive shims as cliMissing, overrides as agentCommandNotRunnable, and preserves kept-running relays', async () => {
     const home = await makeTempDir()
     const binDir = path.join(home, 'bin')
@@ -109,19 +110,24 @@ describe('structured-agent-shim-guard', () => {
       env: {
         PATH: `${miseDir}:/usr/bin:/bin`,
         HOME: home,
-        MISE_SHIMS_FALLBACK_TO_INSTALLED: 'true'
+        MISE_NODE_VERSION: '22'
       }
     })
     expect(stdout).toContain(`__ORCA_AGENT_PATH__${shim}`)
-    expect(
-      parseRelayLoginEnv(
-        `${stdout}\n__ORCA_AGENT_ENV__LD_PRELOAD=/tmp/evil.so\n__ORCA_AGENT_ENV__NODE_OPTIONS=--inspect\n`,
-        '__ORCA_AGENT_ENV__'
-      )
-    ).toEqual({
+    const parsed = parseRelayLoginEnv(
+      `${stdout}\n__ORCA_AGENT_ENV__LD_PRELOAD=/tmp/evil.so\n__ORCA_AGENT_ENV__NODE_OPTIONS=--inspect\n`,
+      '__ORCA_AGENT_ENV__'
+    )
+    expect(parsed).toEqual({
       PATH: `${miseDir}:/usr/bin:/bin`,
       HOME: home,
-      MISE_SHIMS_FALLBACK_TO_INSTALLED: 'true'
+      MISE_NODE_VERSION: '22'
     })
+    const merged = mergeRelayLoginEnv(
+      { PATH: '/usr/bin', HOME: home, MISE_SHIMS_FALLBACK_TO_INSTALLED: 'true' },
+      parsed
+    )
+    expect(merged.MISE_SHIMS_FALLBACK_TO_INSTALLED).toBeUndefined()
+    expect(merged.MISE_NODE_VERSION).toBe('22')
   })
 })

@@ -196,6 +196,26 @@ export function parseRelayLoginEnv(output: string, prefix: string): Record<strin
   return env
 }
 
+export function mergeRelayLoginEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  loginEnv: Record<string, string>
+): NodeJS.ProcessEnv {
+  if (Object.keys(loginEnv).length === 0) {
+    return baseEnv
+  }
+  const merged: NodeJS.ProcessEnv = { ...baseEnv }
+  for (const key of Object.keys(merged)) {
+    if (
+      key !== 'PATH' &&
+      key !== 'HOME' &&
+      (SHIM_ENV_KEY_SET.has(key) || DYNAMIC_SHIM_VERSION_KEY_RE.test(key))
+    ) {
+      delete merged[key]
+    }
+  }
+  return { ...merged, ...loginEnv }
+}
+
 export function buildRelayShCommandLookupScript(
   command: string,
   pathPrefix: string,
@@ -213,6 +233,7 @@ export function buildRelayShCommandLookupScript(
     'if [ -n "$resolved" ]; then',
     `printf '%s%s\\n' ${qPath} "$resolved"`,
     `for _k in ${SHIM_ENV_KEYS.join(' ')}; do eval "_v=\\\${$_k:-}"; if [ -n "$_v" ]; then printf '%s%s=%s\\n' ${qEnv} "$_k" "$_v"; fi; done`,
+    `env | while IFS='=' read -r _k _v; do case "$_k" in MISE_*_VERSION|ASDF_*_VERSION) if [ -n "$_v" ]; then printf '%s%s=%s\\n' ${qEnv} "$_k" "$_v"; fi ;; esac; done`,
     'fi'
   ].join('\n')
 }

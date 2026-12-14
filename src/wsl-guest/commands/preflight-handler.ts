@@ -6,6 +6,7 @@ import type { RelayDispatcher } from '../transport/publication/dispatcher'
 import {
   buildRelayCommandEnv,
   buildRelayShCommandLookupScript,
+  mergeRelayLoginEnv,
   parseRelayLoginEnv
 } from './relay-command-env'
 import { isWindowsPwshInstalledAsync } from '../../main/providers/shell-launch/windows/powershell-launch-async'
@@ -79,7 +80,7 @@ export class PreflightHandler {
     const results = await Promise.all(
       probeCommands.map(async (cmd) => {
         const hit = await resolveCommandPathAndEnvForRelay(cmd)
-        const env = hit ? { ...baseEnv, ...hit.env } : baseEnv
+        const env = hit ? mergeRelayLoginEnv(baseEnv, hit.env) : baseEnv
         return {
           cmd,
           executablePath:
