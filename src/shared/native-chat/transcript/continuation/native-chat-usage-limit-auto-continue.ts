@@ -77,6 +77,15 @@ export function usageLimitMovedForCut(
   return publishedForCut(published, cut)?.moved === true
 }
 
+/** Label of the usable account the chat moved to when `moved` is true, for this cut. */
+export function usageLimitMovedToForCut(
+  published: PublishedUsageLimitContinue,
+  cut: CutKey
+): string | undefined {
+  const entry = publishedForCut(published, cut)
+  return entry?.moved === true ? entry.movedTo : undefined
+}
+
 /** Null hides the line. "Off" only points at this machine's own setting, so other hosts hide it. */
 export function nativeChatUsageLimitAutoContinueKind(
   state: NativeChatUsageLimitContinueState | undefined,

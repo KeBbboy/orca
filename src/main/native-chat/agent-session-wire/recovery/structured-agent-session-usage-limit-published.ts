@@ -6,7 +6,8 @@ export function publishedUsageLimitContinue(
   cut: { turnItemId: string; resetsAt: number },
   hold: UsageLimitAccountVerdict,
   state: AgentSessionUsageLimitContinue['state'],
-  moved?: boolean
+  moved?: boolean,
+  movedTo?: string
 ): AgentSessionUsageLimitContinue {
   return {
     turnItemId: cut.turnItemId,
@@ -16,6 +17,7 @@ export function publishedUsageLimitContinue(
     ...(hold.limitedAccount !== undefined ? { limitedAccount: hold.limitedAccount } : {}),
     ...(hold.limitedAccountMethod ? { limitedAccountMethod: hold.limitedAccountMethod } : {}),
     ...(moved ? { moved: true } : {}),
+    ...(moved && movedTo ? { movedTo } : {}),
     state
   }
 }

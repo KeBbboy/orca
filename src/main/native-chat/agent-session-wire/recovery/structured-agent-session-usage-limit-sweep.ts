@@ -40,13 +40,13 @@ export function resolveUsageLimitReadState(args: {
   return resolvePublishedUsageLimitState({
     cut,
     hold: holds.verdict(id, cut, now),
-    cancel: deps.host.store.getRecord(id)?.usageLimitContinueCancel,
     attempt: attempts.get(id),
     isEligible: () => eligible(id, cut),
     record: deps.host.store.getRecord(id),
     auto: deps.host.usageLimitAutoContinue,
     now,
-    moved: holds.isMovedFree(id, cut)
+    moved: holds.isMovedFree(id, cut),
+    movedTo: holds.usableMoveLabel(id, cut)
   })
 }
 

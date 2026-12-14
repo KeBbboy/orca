@@ -23,9 +23,20 @@ import { useNativeChatOrcaStopView } from '../notices/native-chat-orca-stop-cont
  *  "Moved to" lands next; hovering reads the limit and its reset. */
 export function NativeChatSwitchingAccountsLine({ agent }: { agent: string }) {
   const t = useTranslate()
-  const cut = useNativeChatOrcaStopView().usageLimitSwitchHold
+  const view = useNativeChatOrcaStopView()
+  const cut = view.usageLimitSwitchHold
+  const movedNotice = view.usageLimitMovedNotice
   if (!cut) {
-    return null
+    if (!movedNotice) {
+      return null
+    }
+    return (
+      <NativeChatAutomaticSwitchDivider
+        label={t('components.native-chat.notices.automaticSwitchMoved', 'Moved to {{account}}', {
+          account: movedNotice.account
+        })}
+      />
+    )
   }
   const agentName = structuredAgentLabel(agent)
   const limit = agentSessionFailureSentence(
@@ -80,7 +91,8 @@ export function useNativeChatHeldSettledTurns(
   items: readonly AgentJournalRenderItem[] | undefined,
   submissions: readonly AgentJournalSubmission[] | undefined
 ): NativeChatSettledTurns | undefined {
-  const held = useNativeChatOrcaStopView().usageLimitSwitchHold?.turnItemId
+  const view = useNativeChatOrcaStopView()
+  const held = view.usageLimitSwitchHold?.turnItemId ?? view.usageLimitMovedNotice?.turnItemId
   // Anchors never read reply text, so a streaming reply keeps the memo.
   const rows = items ? rowsBesideStreamedText(items) : undefined
   return useMemo(() => {

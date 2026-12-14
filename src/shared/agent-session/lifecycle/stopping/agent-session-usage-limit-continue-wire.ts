@@ -19,5 +19,7 @@ export type AgentSessionUsageLimitContinue = {
   /** True when the chat can continue on another usable account while auto-continue is off or
    *  cancelled, so clients clear the limit card. Absent from older hosts. */
   moved?: true
+  /** Label of the usable account the chat moved to when `moved` is true and no switch note was written. */
+  movedTo?: string
   state: 'scheduled' | 'cancelled' | 'failed' | 'off'
 }

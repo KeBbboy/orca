@@ -9,6 +9,7 @@ import { useTranslate } from '@/i18n/use-translate'
 import { wslHostDistroForTarget } from '@/runtime/provider-accounts/ownership/wsl-host-account-owner'
 import { useAppStore } from '@/store/index'
 import type { AgentType } from '../../../../../shared/agent-status/contracts/agent-status-types'
+import { automaticSwitchMovedTurnItemIds } from '../../../../../shared/agent-session/journal/automatic-switch-note'
 import { AGENT_SESSION_SEND_USAGE_LIMIT_CONTINUATION_RUNTIME_CAPABILITY } from '../../../../../shared/agent-session/lifecycle/operations/agent-session-create-capabilities'
 import { completeNativeChatStructuredUserAction } from '@/components/native-chat/composer/submit/native-chat-structured-user-action'
 import {
@@ -118,8 +119,16 @@ export function useNativeChatInterruptedContinuation(input: {
     continueAt: usageLimitContinueAt,
     limitedAccount: usageLimitLimitedAccount,
     switchHold,
-    moved: usageLimitMoved
+    moved: usageLimitMoved,
+    movedTo: usageLimitMovedTo
   } = useNativeChatUsageLimitAutoContinue(target, sessionId, unresolvedUsageLimitCut)
+  const hasMovedNote = useMemo(
+    () =>
+      unresolvedUsageLimitCut !== null &&
+      automaticSwitchMovedTurnItemIds(structureRows).has(unresolvedUsageLimitCut.turnItemId),
+    [structureRows, unresolvedUsageLimitCut]
+  )
+  const clearedByMove = usageLimitMoved && (hasMovedNote || Boolean(usageLimitMovedTo))
   // Kept with the chat tab: a view released while Continue is being asked returns without offering it again.
   const [attempt, setAttempt] = useNativeChatViewGuard(
     'interrupted-continue',
@@ -219,10 +228,19 @@ export function useNativeChatInterruptedContinuation(input: {
       continueNow,
       // While another account may take the turn over (or already can with auto-continue off), hide the card.
       usageLimitCut:
-        input.isWorking || switchHold || usageLimitMoved ? null : unresolvedUsageLimitCut,
-      usageLimitTurnItemId: switchHold || usageLimitMoved ? null : usageLimitTurnItemId,
+        input.isWorking || switchHold || clearedByMove ? null : unresolvedUsageLimitCut,
+      usageLimitTurnItemId: switchHold || clearedByMove ? null : usageLimitTurnItemId,
       currentTurnItemId: input.isWorking || switchHold ? null : currentTurnItemId,
       usageLimitSwitchHold: switchHold ? unresolvedUsageLimitCut : null,
+      usageLimitMovedNotice:
+        !input.isWorking &&
+        !switchHold &&
+        usageLimitMoved &&
+        usageLimitMovedTo &&
+        unresolvedUsageLimitCut &&
+        !hasMovedNote
+          ? { turnItemId: unresolvedUsageLimitCut.turnItemId, account: usageLimitMovedTo }
+          : null,
       usageLimitAutoContinue,
       usageLimitAutoContinueUnavailable,
       usageLimitContinueAt,
@@ -244,7 +262,10 @@ export function useNativeChatInterruptedContinuation(input: {
       usageLimitTurnItemId,
       currentTurnItemId,
       switchHold,
+      clearedByMove,
       usageLimitMoved,
+      usageLimitMovedTo,
+      hasMovedNote,
       usageLimitAutoContinue,
       usageLimitAutoContinueUnavailable,
       usageLimitContinueAt,

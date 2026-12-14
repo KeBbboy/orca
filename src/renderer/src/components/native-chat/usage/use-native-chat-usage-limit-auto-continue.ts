@@ -21,6 +21,7 @@ import {
   usageLimitLimitedAccountForCut,
   usageLimitLimitedAccountMethodForCut,
   usageLimitMovedForCut,
+  usageLimitMovedToForCut,
   usageLimitContinueResetForCut,
   usageLimitContinueStateForCut,
   usageLimitSwitchResetAtForCut
@@ -46,6 +47,8 @@ export function useNativeChatUsageLimitAutoContinue(
   switchHold: boolean
   /** True when the host cleared the limit card because the chat can continue on another usable account. */
   moved: boolean
+  /** Label of the usable account the chat moved to when `moved` is true. */
+  movedTo: string | undefined
 } {
   const capability = useStructuredAgentSessionHostCapabilityState(
     target,
@@ -125,6 +128,14 @@ export function useNativeChatUsageLimitAutoContinue(
         turnItemId,
         resetsAt
       })
+  )
+  const movedTo = useSyncExternalStore(subscribe, () =>
+    turnItemId === undefined
+      ? undefined
+      : usageLimitMovedToForCut(feed.getSnapshot().get(sessionId)?.usageLimitContinue, {
+          turnItemId,
+          resetsAt
+        })
   )
   const turnEndedAt = cut?.turnEndedAt
   // A row on screen when its cut ages out hides the automatic line; the host alone decides sends.
@@ -242,7 +253,8 @@ export function useNativeChatUsageLimitAutoContinue(
           antigravityChatAuthMethodLabel(limitedAccountMethod, t)) ||
         limitedAccount,
       switchHold,
-      moved
+      moved,
+      movedTo
     }),
     [
       auto,
@@ -253,7 +265,8 @@ export function useNativeChatUsageLimitAutoContinue(
       limitedAccountMethod,
       t,
       switchHold,
-      moved
+      moved,
+      movedTo
     ]
   )
 }

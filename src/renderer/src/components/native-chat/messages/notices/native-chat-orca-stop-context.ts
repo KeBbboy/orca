@@ -16,6 +16,8 @@ export type NativeChatOrcaStopView = {
   usageLimitTurnItemId: string | null
   /** The failed cut another saved account may take over now; its turn line says so. */
   usageLimitSwitchHold?: NativeChatUsageLimitCut | null
+  /** Derived move notice when auto-continue is off and no journal switch note was written. */
+  usageLimitMovedNotice?: { turnItemId: string; account: string } | null
   /** The latest root turn when nothing was sent since (`latestNativeChatTurnItemIdSinceSend`). */
   currentTurnItemId?: string | null
   usageLimitAutoContinue?: NativeChatUsageLimitAutoContinueState | null
