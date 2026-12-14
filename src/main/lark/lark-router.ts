@@ -1,5 +1,10 @@
 // Direct 1:1 appId -> botId router, Who-can-ask authorization, 1/hr notice cap, and card callbacks.
-import { botMemberSource, type Bot } from '../../shared/bot-types'
+import {
+  canActOnLocalConversation,
+  localSenderRole
+} from '../external-conversations/local-connector-admission'
+import type { Bot } from '../../shared/bot-types'
+import { buildResolvedPromptCard } from './lark-cards'
 import type { LarkAppCredential } from './lark-credential-store'
 import { asLarkString } from './lark-http-transport'
 import { extractLarkMessageText, parseLarkConversationExternalId } from './lark-message-text'
@@ -24,7 +29,8 @@ export type {
 } from './lark-router-types'
 export { larkConversationExternalId, parseLarkConversationExternalId } from './lark-message-text'
 
-const UNAUTHORIZED_NOTICE_TTL_MS = 60 * 60 * 1_000
+const NOTICE_COOLDOWN_MS = 60 * 60 * 1_000
+const UNSUPPORTED_MESSAGE_NOTICE = "Attachments can't be read here. Paste the text instead."
 const MAX_TEAMMATE_CONTEXT_LINES = 20
 export {
   DEFAULT_PAIRING_CODE_TTL_MS,
@@ -42,6 +48,11 @@ function deletePrefixedKeys(map: Map<string, unknown>, prefix: string): void {
 
 const toast = (type: 'info' | 'success' | 'warning', content: string): LarkCardActionResponse => ({
   toast: { type, content }
+})
+
+const staleCardResponse = (title: string, content: string): LarkCardActionResponse => ({
+  toast: { type: 'info', content },
+  card: { type: 'raw', data: buildResolvedPromptCard({ title, resolutionText: content }) }
 })
 
 export class LarkRouter {
@@ -78,6 +89,26 @@ export class LarkRouter {
     this.pendingPrompts.set(`${prompt.appId}:${prompt.openMessageId}`, prompt)
   }
 
+  hasPendingPrompt(externalId: string, promptId: string): boolean {
+    return [...this.pendingPrompts.values()].some(
+      (entry) => entry.externalId === externalId && entry.promptId === promptId
+    )
+  }
+
+  takePendingPrompts(
+    externalId: string,
+    match: (entry: LarkPendingPrompt) => boolean = () => true
+  ): LarkPendingPrompt[] {
+    const taken: LarkPendingPrompt[] = []
+    for (const [key, entry] of this.pendingPrompts) {
+      if (entry.externalId === externalId && match(entry)) {
+        this.pendingPrompts.delete(key)
+        taken.push(entry)
+      }
+    }
+    return taken
+  }
+
   clearAppMemory(appId: string): void {
     const prefix = `${appId}:`
     this.pairingCodes.clear(appId)
@@ -101,23 +132,13 @@ export class LarkRouter {
     }
     this.deps.stateStore.recordSeenPerson(app.appId, event.senderOpenId, '', this.now())
     const text = extractLarkMessageText(event.msgType, event.content, event.mentions, app.botOpenId)
-    const role = this.resolveSenderRole(app, bot, event.senderOpenId)
+    const role = localSenderRole(bot, 'lark', app.appId, app.ownerOpenId, event.senderOpenId)
 
     if (event.chatType === 'p2p') {
-      if (await this.tryManualOwnerPairing(app, event, text)) {
+      if (text !== null && (await this.tryManualOwnerPairing(app, event, text))) {
         return
       }
-      await (role
-        ? this.deps.onAuthorizedMessage({
-            app,
-            bot,
-            event,
-            text,
-            role,
-            isGroup: false,
-            teammateContext: []
-          })
-        : this.maybeSendUnauthorizedNotice(app, bot, event))
+      await this.routeTopLevel(app, bot, event, text, role, false)
       return
     }
     if (event.chatType !== 'group') {
@@ -134,17 +155,7 @@ export class LarkRouter {
       if (!mentionedBot) {
         return
       }
-      await (role
-        ? this.deps.onAuthorizedMessage({
-            app,
-            bot,
-            event,
-            text,
-            role,
-            isGroup: true,
-            teammateContext: []
-          })
-        : this.maybeSendUnauthorizedNotice(app, bot, event))
+      await this.routeTopLevel(app, bot, event, text, role, true)
       return
     }
     const ctxKey = `${app.appId}:${thread.threadId}`
@@ -159,6 +170,10 @@ export class LarkRouter {
         }
         this.teammateContext.set(ctxKey, list)
       }
+      return
+    }
+    if (text === null) {
+      await this.maybeSendNotice(app, event, 'unsupported', UNSUPPORTED_MESSAGE_NOTICE)
       return
     }
     const teammateContext = this.teammateContext.get(ctxKey) ?? []
@@ -189,9 +204,15 @@ export class LarkRouter {
       return toast('warning', 'This bot is no longer connected.')
     }
     const action = asLarkString(event.actionValue.action)
-    const role = this.resolveSenderRole(app, bot, event.operatorOpenId)
+    const allowed = canActOnLocalConversation(
+      bot,
+      'lark',
+      app.appId,
+      app.ownerOpenId,
+      event.operatorOpenId
+    )
     if (action === 'stop') {
-      if (!role) {
+      if (!allowed) {
         return toast('warning', `Only authorized members can stop ${bot.name}.`)
       }
       const externalId = asLarkString(event.actionValue.externalId)
@@ -205,37 +226,23 @@ export class LarkRouter {
     if (action !== 'answer') {
       return toast('info', 'Action received.')
     }
-    const prompt = this.pendingPrompts.get(`${event.appId}:${event.openMessageId}`)
+    if (!allowed) {
+      return toast('warning', `Only authorized members can answer ${bot.name}.`)
+    }
+    const mapKey = `${event.appId}:${event.openMessageId}`
+    const prompt = this.pendingPrompts.get(mapKey)
     const optionId = asLarkString(event.actionValue.optionId)
     if (!prompt || !optionId) {
-      return toast('info', 'This prompt has already been resolved.')
-    }
-    if (prompt.ownerOnly && role !== 'owner') {
-      return toast('warning', 'Only the owner can approve this.')
-    }
-    if (!role) {
-      return toast('warning', `Only authorized members can answer ${bot.name}.`)
+      return staleCardResponse(prompt?.title ?? bot.name, 'This prompt has already been resolved.')
     }
     const settled = await this.deps.onPromptAnswer?.(prompt, optionId, event.operatorOpenId)
     if (settled) {
-      this.pendingPrompts.delete(`${event.appId}:${event.openMessageId}`)
+      this.pendingPrompts.delete(mapKey)
       return toast('success', 'Response sent.')
     }
-    return toast('info', 'This prompt is no longer pending.')
-  }
-
-  private resolveSenderRole(
-    app: LarkAppCredential,
-    bot: Bot,
-    openId: string
-  ): 'owner' | 'member' | null {
-    if (app.ownerOpenId && openId === app.ownerOpenId) {
-      return 'owner'
-    }
-    const allowed = bot.members.some(
-      (m) => botMemberSource(m) === 'lark' && m.id === openId && m.workspaceId === app.appId
-    )
-    return allowed ? 'member' : null
+    return this.pendingPrompts.has(mapKey)
+      ? toast('info', 'This prompt is no longer pending.')
+      : staleCardResponse(prompt.title, 'This prompt is no longer pending.')
   }
 
   private async tryManualOwnerPairing(
@@ -252,27 +259,62 @@ export class LarkRouter {
     return true
   }
 
-  private async maybeSendUnauthorizedNotice(
+  private async routeTopLevel(
+    app: LarkAppCredential,
+    bot: Bot,
+    event: LarkInboundMessageEvent,
+    text: string | null,
+    role: 'owner' | 'member' | null,
+    isGroup: boolean
+  ): Promise<void> {
+    if (!role) {
+      await this.maybeSendUnauthorizedNotice(app, bot, event)
+    } else if (text === null) {
+      await this.maybeSendNotice(app, event, 'unsupported', UNSUPPORTED_MESSAGE_NOTICE)
+    } else {
+      await this.deps.onAuthorizedMessage({
+        app,
+        bot,
+        event,
+        text,
+        role,
+        isGroup,
+        teammateContext: []
+      })
+    }
+  }
+
+  private maybeSendUnauthorizedNotice(
     app: LarkAppCredential,
     bot: Bot,
     event: LarkInboundMessageEvent
   ): Promise<void> {
-    const key = `${app.appId}:${event.chatId}:${event.senderOpenId}`
+    return this.maybeSendNotice(
+      app,
+      event,
+      'unauthorized',
+      `Only the owner or invited people can ask ${bot.name}.`
+    )
+  }
+
+  private async maybeSendNotice(
+    app: LarkAppCredential,
+    event: LarkInboundMessageEvent,
+    kind: 'unauthorized' | 'unsupported',
+    text: string
+  ): Promise<void> {
+    const key = `${app.appId}:${event.chatId}:${event.senderOpenId}:${kind}`
     const now = this.now()
     for (const [k, sentAt] of this.noticeCooldown) {
-      if (now - sentAt >= UNAUTHORIZED_NOTICE_TTL_MS) {
+      if (now - sentAt >= NOTICE_COOLDOWN_MS) {
         this.noticeCooldown.delete(k)
       }
     }
     const lastSent = this.noticeCooldown.get(key)
-    if (lastSent !== undefined && now - lastSent < UNAUTHORIZED_NOTICE_TTL_MS) {
+    if (lastSent !== undefined && now - lastSent < NOTICE_COOLDOWN_MS) {
       return
     }
     this.noticeCooldown.set(key, now)
-    await this.deps.sendUnauthorizedNotice(
-      app,
-      event,
-      `Only the owner or invited people can ask ${bot.name}.`
-    )
+    await this.deps.sendNotice(app, event, text, kind)
   }
 }
