@@ -92,7 +92,10 @@ function makeTestHarness(opts: {
       unknownReset: false,
       awaitingRoom: false
     }),
-    ready: () => true
+    ready: () => true,
+    isMovedFree: () => false,
+    usableMoveLabel: () => undefined,
+    clearManualWake: () => {}
   } as unknown as UsageLimitAccountHolds
   return { deps, cold, holds, published }
 }
