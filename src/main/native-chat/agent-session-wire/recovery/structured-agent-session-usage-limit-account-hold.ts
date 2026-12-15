@@ -52,6 +52,7 @@ export class UsageLimitAccountHolds {
   private readonly providers = new Map<string, string>()
   private readonly movedSince = new Map<string, UsageLimitAccountMove>()
   private readonly usableMoves = new Map<string, { cut: string; label: string | null }>()
+  private readonly manualWakes = new Map<string, string | null>()
   private readonly savedAccounts = new UsageLimitSavedAccountResets()
   private readonly relaunched = new UsageLimitRelaunchedCuts()
   private launchHomes = new Map<string, Promise<AgentSessionAccountHome | null>>()
@@ -100,13 +101,8 @@ export class UsageLimitAccountHolds {
         : hit.accountId
     const savedGroup = this.savedAccounts.groupFor(id, record)
     if (record && !limited.signedOut) {
-      this.savedAccounts.note(
-        record.provider,
-        normalizedHitAccountId,
-        limited.resetsAt,
-        savedGroup,
-        now
-      )
+      const { provider } = record
+      this.savedAccounts.note(provider, normalizedHitAccountId, limited.resetsAt, savedGroup, now)
     }
     try {
       // WSL readings never reach this host, so a WSL launch keeps the cut's own reset.
@@ -147,6 +143,10 @@ export class UsageLimitAccountHolds {
       this.providers.set(id, record.provider)
     }
     void (usableMove ? this.usableMoves.set(id, usableMove) : this.usableMoves.delete(id))
+    if (this.manualWakes.has(id)) {
+      const ok = movedTo && savedMove?.limitedUntil === undefined && usableMove?.label !== null
+      void (ok ? this.manualWakes.set(id, hit.cut) : this.manualWakes.delete(id))
+    }
     noteAccountMove(
       this.movedSince,
       id,
@@ -183,6 +183,9 @@ export class UsageLimitAccountHolds {
     const move = this.usableMoves.get(id)
     return move?.cut === switchFreeIdentity(cut) ? (move.label ?? undefined) : undefined
   }
+  approveManualWake = (id: string): void => void this.manualWakes.set(id, null)
+  clearManualWake = (id: string): void => void this.manualWakes.delete(id)
+  hasBoundManualWake = (id: string): boolean => typeof this.manualWakes.get(id) === 'string'
 
   /** Work that cannot be read counts as open. */
   private cutAgentHasOpenWork = async (id: string, fence: number | undefined): Promise<boolean> =>
@@ -195,36 +198,30 @@ export class UsageLimitAccountHolds {
   ): boolean {
     const holds = usageLimitAttributionBindingHolds(id, host, binding)
     if (!holds) {
-      ;[this.scopes, this.bindings, this.usableMoves].forEach((m) => m.delete(id))
+      ;[this.scopes, this.bindings, this.usableMoves, this.manualWakes].forEach((m) => m.delete(id))
       this.relaunched.forget(id)
     }
     return holds
   }
 
+  private readonly maps = [
+    this.holds,
+    this.scopes,
+    this.bindings,
+    this.providers,
+    this.movedSince,
+    this.usableMoves,
+    this.manualWakes
+  ]
+
   retain(shown: ReadonlySet<string>): void {
-    ;[
-      this.holds,
-      this.scopes,
-      this.bindings,
-      this.providers,
-      this.movedSince,
-      this.usableMoves
-    ].forEach((c) => [...c.keys()].forEach((id) => !shown.has(id) && c.delete(id)))
-    this.savedAccounts.retain(shown)
-    this.relaunched.retain(shown)
+    this.maps.forEach((c) => [...c.keys()].forEach((id) => !shown.has(id) && c.delete(id)))
+    ;[this.savedAccounts, this.relaunched].forEach((c) => c.retain(shown))
   }
 
   clear(): void {
-    ;[
-      this.holds,
-      this.scopes,
-      this.bindings,
-      this.providers,
-      this.movedSince,
-      this.usableMoves
-    ].forEach((c) => c.clear())
-    this.savedAccounts.clear()
-    this.relaunched.clear()
+    this.maps.forEach((c) => c.clear())
+    ;[this.savedAccounts, this.relaunched].forEach((c) => c.clear())
     this.beginPass()
   }
 
@@ -246,7 +243,8 @@ export class UsageLimitAccountHolds {
     const cut = movedCut
       ? { ...limited, resetsAt: moved.limitedUntil ?? Math.min(limited.resetsAt, moved.at) }
       : limited
-    let [scope, hold] = [this.scopes.get(id), this.holds.get(id)]
+    const scope = this.scopes.get(id)
+    let hold = this.holds.get(id)
     const relaunchedCut = this.relaunched.at(id, switchFreeIdentity(limited)) !== undefined
     const awaitingRoom = limited.resetFromSwitch === true && relaunchedCut
     const outOfQuota =
@@ -296,8 +294,8 @@ export class UsageLimitAccountHolds {
   isMovedFree = (id: string, cut: { turnItemId: string; resetsAt?: number } & SwitchReset) =>
     isMovedFreeForCut(
       this.movedSince.get(id),
-      this.usableMoves.get(id),
       this.isMoved?.(id, cut.resetFromSwitch ? { turnItemId: cut.turnItemId } : cut) === true,
+      this.manualWakes.get(id),
       switchFreeIdentity(cut)
     )
 
@@ -308,15 +306,16 @@ export class UsageLimitAccountHolds {
     notBefore = 0
   ): boolean {
     const moved = this.usableMoves.get(id)
-    return moved?.cut === switchFreeIdentity(cut) && moved.label === null
-      ? false
-      : isAccountHoldReady({
-          hold: this.verdict(id, cut, now),
-          record: this.holds.get(id),
-          scope: this.scopes.get(id),
-          now,
-          notBefore,
-          movedFree: this.isMovedFree(id, cut)
-        })
+    if (moved?.cut === switchFreeIdentity(cut) && moved.label === null) {
+      return false
+    }
+    return isAccountHoldReady({
+      hold: this.verdict(id, cut, now),
+      record: this.holds.get(id),
+      scope: this.scopes.get(id),
+      now,
+      notBefore,
+      movedFree: this.isMovedFree(id, cut)
+    })
   }
 }

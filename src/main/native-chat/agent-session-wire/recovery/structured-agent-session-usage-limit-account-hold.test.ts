@@ -420,7 +420,7 @@ it('keeps a moved cut schedulable when the only room reading is older than a day
   expect(refreshes).toBe(1)
 })
 
-it('continues immediately on a usable manual switch (including paused and relaunched), blocks unusable/open-work/switch-back', async () => {
+it('immediate wake runs only for automatic switches or approved manual wakes, and blocks unusable/open-work/switch-back', async () => {
   const resetsAt = SWITCHED + 3_600_000
   const limited = { ...CUT, resetsAt }
   let currentHome = NEXT
@@ -446,8 +446,14 @@ it('continues immediately on a usable manual switch (including paused and relaun
     shellEnvironmentRevision: () => 1,
     claudeLaunchEnv: () => ({})
   })
-  const run = async () => {
-    const holds = new UsageLimitAccountHolds(async () => openWork)
+  const run = async (opts?: { automatic?: boolean; approvedManual?: boolean }) => {
+    const holds = new UsageLimitAccountHolds(
+      async () => openWork,
+      opts?.automatic ? () => true : undefined
+    )
+    if (opts?.approvedManual) {
+      holds.approveManualWake('chat')
+    }
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: attribution reads only these fields
     const host = {
       store: {
@@ -468,20 +474,28 @@ it('continues immediately on a usable manual switch (including paused and relaun
     return { holds, cut: holds.withSwitchReset('chat', limited) }
   }
 
-  // Usable target B: ready immediately with no grace wait, label set.
+  // Unapproved manual switch to usable target B: does NOT wake immediately.
   let state = await run()
+  expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(false)
+
+  // Automatic switch to usable target B: ready immediately with no grace wait.
+  state = await run({ automatic: true })
+  expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
+
+  // Approved manual wake to usable target B: ready immediately with no grace wait, label set.
+  state = await run({ approvedManual: true })
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
   expect(state.holds.usableMoveLabel('chat', state.cut)).toBe('personal@example.test')
 
-  // Paused target B: still usable when manually selected.
+  // Paused target B: still usable when manually selected and approved.
   settings = { ...settings, pausedAccounts: { claude: ['acct-b'] } }
-  state = await run()
+  state = await run({ approvedManual: true })
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
   expect(state.holds.usableMoveLabel('chat', state.cut)).toBe('personal@example.test')
 
-  // Relaunched cut (fence 4 > cut fence 3) on A with usable B: ready immediately.
+  // Relaunched cut (fence 4 > cut fence 3) on A with usable B: ready immediately once approved.
   launchedFence = 4
-  state = await run()
+  state = await run({ approvedManual: true })
   expect(state.holds.ready('chat', state.cut, SWITCHED)).toBe(true)
   launchedFence = 3
 
@@ -498,7 +512,7 @@ it('continues immediately on a usable manual switch (including paused and relaun
       }
     ]
   }
-  state = await run()
+  state = await run({ approvedManual: true })
   expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
   expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
@@ -512,7 +526,7 @@ it('continues immediately on a usable manual switch (including paused and relaun
     ],
     accountCooldowns: { claude: { 'acct-b': resetsAt + 3_600_000 } }
   }
-  state = await run()
+  state = await run({ approvedManual: true })
   expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
   expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
@@ -534,7 +548,7 @@ it('continues immediately on a usable manual switch (including paused and relaun
     },
     []
   )
-  state = await run()
+  state = await run({ approvedManual: true })
   expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
   expect(state.holds.ready('chat', state.cut, resetsAt + 60_000)).toBe(false)
@@ -542,14 +556,14 @@ it('continues immediately on a usable manual switch (including paused and relaun
 
   // Open work on the cut's agent: no move.
   openWork = true
-  state = await run()
+  state = await run({ approvedManual: true })
   expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
   openWork = false
 
   // Switched back to A: no move.
   currentHome = HIT
-  state = await run()
+  state = await run({ approvedManual: true })
   expect(state.holds.usableMoveLabel('chat', state.cut)).toBeUndefined()
   expect(state.holds.ready('chat', state.cut, SWITCHED + 60_000)).toBe(false)
 })
@@ -601,6 +615,12 @@ it('treats switching between two same-home Codex accounts as a usable move via l
 
   await holds.attribute('chat', host, limited, SWITCHED)
   let cut = holds.withSwitchReset('chat', limited)
+  expect(holds.ready('chat', cut, SWITCHED)).toBe(false)
+  expect(holds.usableMoveLabel('chat', cut)).toBe('personal@example.test')
+
+  holds.approveManualWake('chat')
+  await holds.attribute('chat', host, limited, SWITCHED)
+  cut = holds.withSwitchReset('chat', limited)
   expect(holds.ready('chat', cut, SWITCHED)).toBe(true)
   expect(holds.usableMoveLabel('chat', cut)).toBe('personal@example.test')
 

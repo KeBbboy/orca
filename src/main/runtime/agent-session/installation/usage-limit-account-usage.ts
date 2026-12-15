@@ -25,7 +25,6 @@ import {
   claudeCodexUsableStartAccount,
   earliestOtherCoolingDownAccountResetAt,
   readCodexLaunchHome,
-  subscribeUsageLimitAccounts,
   type UsableAccountSettings
 } from './usage-limit-usable-account'
 
@@ -186,8 +185,7 @@ export function usageLimitAccountSources(deps: UsageLimitAccountSourceDeps): {
 /** agy's saved accounts and sign-in methods share one home, so a hold reads which one starts now. */
 export function withSavedAccounts(
   sources: ReturnType<typeof usageLimitAccountSources>,
-  readSettings: () => Partial<AccountSwitchSettings & Pick<GlobalSettings, 'antigravityChatAuth'>>,
-  onSettingsChanged?: (listener: (updates: Partial<GlobalSettings>) => void) => () => void
+  readSettings: () => Partial<AccountSwitchSettings & Pick<GlobalSettings, 'antigravityChatAuth'>>
 ) {
   const {
     witness,
@@ -210,8 +208,6 @@ export function withSavedAccounts(
       record.provider === 'antigravity'
         ? accounts.launchAccountId(record)
         : claudeCodexLaunchAccountId(record, readSettings()),
-    subscribeAccounts: (changed: () => void) =>
-      subscribeUsageLimitAccounts(accounts.subscribeAccounts, onSettingsChanged, changed),
     usableStartAccount: (record: AgentSessionRecord, now = Date.now()) =>
       record.provider === 'antigravity'
         ? agyUsableStartAccount(record, now)
