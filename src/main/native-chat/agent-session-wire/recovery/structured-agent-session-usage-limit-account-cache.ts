@@ -180,16 +180,63 @@ export function noteAccountMove(
   }
 }
 
+export async function wakeMovedUsageLimitSessions(args: {
+  sessionIds: readonly string[]
+  isDisposed: () => boolean
+  activePass: () => Promise<boolean> | undefined
+  deps: { sessions: ReadonlyMap<string, unknown> }
+  cold: { has: (id: string) => boolean; read: (id: string, cold?: boolean) => Promise<unknown> }
+  holds: { approveManualWake: (id: string) => void; clearManualWake: (id: string) => void }
+  runScopedPass: (ids: ReadonlySet<string>, continued: Set<string>) => Promise<boolean>
+  setWaiting: (delta: number) => void
+  keepMoved?: (id: string) => boolean
+}): Promise<readonly string[]> {
+  const ids = new Set(args.sessionIds.filter((id) => id.length > 0))
+  if (args.isDisposed() || ids.size === 0) {
+    return []
+  }
+  const continued = new Set<string>()
+  args.setWaiting(1)
+  try {
+    for (let pass = args.activePass(); pass; pass = args.activePass()) {
+      await pass
+    }
+    if (args.isDisposed()) {
+      return []
+    }
+    for (const id of ids) {
+      if (args.isDisposed()) {
+        return []
+      }
+      if (!args.deps.sessions.has(id) && !args.cold.has(id)) {
+        await args.cold.read(id, true).catch(() => null)
+      }
+    }
+    for (let attempt = 0; attempt < 3 && !args.isDisposed(); attempt += 1) {
+      ids.forEach((id) => !continued.has(id) && args.holds.approveManualWake(id))
+      if (!(await args.runScopedPass(ids, continued))) {
+        break
+      }
+    }
+    return [...ids].filter((id) => continued.has(id))
+  } finally {
+    ids.forEach(
+      (id) => (!args.keepMoved?.(id) || continued.has(id)) && args.holds.clearManualWake(id)
+    )
+    args.setWaiting(-1)
+  }
+}
+
 export function isMovedFreeForCut(
   moved: UsageLimitAccountMove | undefined,
-  usable: { cut: string; label: string | null } | undefined,
   automaticMoved: boolean,
+  approvedManualCut: string | null | undefined,
   cutId: string
 ): boolean {
   return (
     moved?.cut === cutId &&
     moved.limitedUntil === undefined &&
-    (automaticMoved || (usable?.cut === cutId && usable.label !== null))
+    (automaticMoved || approvedManualCut === cutId)
   )
 }
 

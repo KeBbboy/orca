@@ -160,11 +160,7 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
       shellEnvironmentRevision: hostShellEnvironmentRevision,
       claudeLaunchEnv: (value) => this.structuredAgentLaunchEnv('claude', value)
     })
-    const accountSources = withSavedAccounts(
-      sources,
-      settings,
-      (listener) => this.requireStore().onSettingsChanged?.(listener) ?? (() => {})
-    )
+    const accountSources = withSavedAccounts(sources, settings)
     const stateKey = (p: AutomaticAccountSwitchProvider, now: number, extra = '') =>
       activeCooldownStateKey(
         accountSources.accountWitness(p),

@@ -784,3 +784,61 @@ it('writes one in-place Orca reason notice per skip reason, revises in place whe
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('does not wake a limited chat on a manual switch until wakeMovedSessions approves it', async () => {
+  const homeA = { variable: 'CLAUDE_CONFIG_DIR', path: '/tmp/claude-manual-a' }
+  const homeB = { variable: 'CLAUDE_CONFIG_DIR', path: '/tmp/claude-manual-b' }
+  let currentHome = homeA
+  let usable: { label: string } | null = { label: 'Personal Claude' }
+  const rig = await createQueuedMessageTestRig({
+    agent: 'claude',
+    attach: { accountHome: homeA },
+    acquiredAccountHome: () => currentHome,
+    hostDeps: { launchAccountHome: async () => currentHome },
+    now: () => NOW + 1,
+    usageLimitAutoContinue: {
+      isEnabled: () => true,
+      isWorkspaceAsleep: () => false,
+      subscribe: () => () => {},
+      accountWitness: () => currentHome.path,
+      usableStartAccount: () => usable
+    }
+  })
+  try {
+    const { host, store } = rig
+    const { journal } = await host.conversation(SESSION)
+    const items = async () => (await readTestJournalSnapshot(journal)).items
+    const userCount = async () =>
+      (await items()).filter((i) => i.body.kind === 'message' && i.body.role === 'user').length
+    const notices = async () =>
+      (await items()).flatMap((i) => (i.body.kind === 'status' ? [i.body.text] : []))
+    await host.setSessionTabVisibility(SESSION, true)
+    await eventually(() =>
+      expect(host.collaboratorsForTests().sessions.get(SESSION)?.child?.phase).toBe('ready')
+    )
+    await appendUsageLimitedTurn(journal, {
+      resetsAt: RESET,
+      fence: store.getRecord(SESSION)!.lease.runtimeFence
+    })
+    const before = await userCount()
+
+    // Manual switch to homeB without wakeMovedSessions: tick() does not continue the chat.
+    currentHome = homeB
+    await host.usageLimitContinue.tick()
+    expect(await userCount()).toBe(before)
+    expect(await notices()).not.toContain('Moved to Personal Claude.')
+
+    // Unusable target on wakeMovedSessions: nothing sent, returns [].
+    usable = null
+    expect(await host.usageLimitContinue.wakeMovedSessions([SESSION])).toEqual([])
+    expect(await userCount()).toBe(before)
+
+    // Usable target on wakeMovedSessions([SESSION]): continues right away and writes "Moved to".
+    usable = { label: 'Personal Claude' }
+    expect(await host.usageLimitContinue.wakeMovedSessions([SESSION, 'missing'])).toEqual([SESSION])
+    expect(await userCount()).toBe(before + 1)
+    await eventually(async () => expect(await notices()).toContain('Moved to Personal Claude.'))
+  } finally {
+    await rig.dispose()
+  }
+})

@@ -27,16 +27,6 @@ export type UsableAccountSettings = Partial<
   >
 >
 
-export const USAGE_LIMIT_ACCOUNT_SETTINGS_KEYS = [
-  'activeClaudeManagedAccountId',
-  'activeClaudeManagedAccountIdsByRuntime',
-  'activeCodexManagedAccountId',
-  'activeCodexManagedAccountIdsByRuntime',
-  'claudeManagedAccounts',
-  'codexManagedAccounts',
-  'accountCooldowns'
-] as const
-
 /** Undefined when usable, null when known spent with no reset, or the reset/cooldown timestamp. */
 export function accountCoolingDownOrSpent(
   accountId: string | null,
@@ -176,27 +166,6 @@ export function earliestOtherCoolingDownAccountResetAt(
     })
   }
   return undefined
-}
-
-/** Composes agy's account subscription with host settings writes that can change Claude/Codex start accounts. */
-export function subscribeUsageLimitAccounts(
-  subscribeAgy: (changed: () => void) => () => void,
-  onSettingsChanged:
-    | ((listener: (updates: Partial<GlobalSettings>) => void) => () => void)
-    | undefined,
-  changed: () => void
-): () => void {
-  const stopAgy = subscribeAgy(changed)
-  const stopSettings =
-    onSettingsChanged?.((updates) => {
-      if (USAGE_LIMIT_ACCOUNT_SETTINGS_KEYS.some((key) => key in updates)) {
-        changed()
-      }
-    }) ?? (() => {})
-  return () => {
-    stopAgy()
-    stopSettings()
-  }
 }
 
 export function activeCooldownStateKey(
