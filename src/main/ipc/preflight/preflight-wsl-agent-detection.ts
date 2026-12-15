@@ -153,7 +153,8 @@ async function runWslBatchedShimQueries(
   const queryLines = [...queries.values()].map((argv, i) => {
     const q = quotePosixShell(argv[0])
     const cmd = argv.map(quotePosixShell).join(' ')
-    return `if command -v ${q} >/dev/null 2>&1; then _o=$(${cmd} 2>&1); _r=$?; else _o=__ORCA_MGR_MISSING__; _r=127; fi\nprintf '__ORCA_SHIM_RES__${i}\\t%s\\t%s\\n' "$_r" "$(printf '%s' "$_o" | tr '\\n\\r' '\\037 ')"`
+    // Keep stderr apart so manager warnings never corrupt parsed stdout.
+    return `_e=''; if command -v ${q} >/dev/null 2>&1; then _t=$(mktemp); _o=$(${cmd} 2>"$_t"); _r=$?; _e=$(cat "$_t"); rm -f "$_t"; else _o=__ORCA_MGR_MISSING__; _r=127; fi\nprintf '__ORCA_SHIM_RES__${i}\\t%s\\t%s\\t%s\\n' "$_r" "$(printf '%s' "$_o" | tr '\\n\\r\\t' '\\037  ')" "$(printf '%s' "$_e" | tr '\\n\\r\\t' '\\037  ')"`
   })
   const script = [buildPosixFallbackPathPrelude(), ...envLines, ...queryLines].join('\n')
   const res = await runWsl(script, 3500).catch(() => null)
@@ -161,15 +162,15 @@ async function runWslBatchedShimQueries(
     if (!line.startsWith('__ORCA_SHIM_RES__')) {
       continue
     }
-    const [idx, rc, ...rest] = line.slice('__ORCA_SHIM_RES__'.length).split('\t')
+    const [idx, rc, out = '', err = ''] = line.slice('__ORCA_SHIM_RES__'.length).split('\t')
     const key = keys[Number(idx)]
     if (key) {
-      const text = rest.join('\t').replaceAll('\x1f', '\n')
+      const text = out.replaceAll('\x1f', '\n')
       const miss = text.trim() === '__ORCA_MGR_MISSING__'
       results.set(key, {
         code: miss ? 1 : Number(rc),
         stdout: miss ? '' : text,
-        stderr: '',
+        stderr: err.replaceAll('\x1f', '\n'),
         timedOut: false
       })
     }

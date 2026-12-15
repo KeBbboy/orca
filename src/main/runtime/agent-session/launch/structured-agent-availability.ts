@@ -26,9 +26,12 @@ import { structuredChatUnavailableOnPlatform } from '../../../../shared/agent-se
 import { chatProgramInstalled } from '../../../../shared/agent-launch/picker/agent-launch-picker-rows'
 import { normalizePathEntry } from '../../../../shared/shell/command-resolution/node-cli-command-resolution'
 import { withCliCommandLookupPass } from '../../../../shared/shell/command-resolution/node-cli-command-async-resolution'
-import { hasExplicitTuiLaunchCommand } from '../../../../shared/agent-launch/startup/tui-agent-launch-command-override'
+import { structuredAgentCommandPlan } from '../../../../shared/agent-launch/startup/tui-agent-launch-command-override'
 import { isTuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent-config'
-import { managedAgentCommandFor } from '../../../managed-agent-cli/managed-agent-cli-registry'
+import {
+  installedManagedAgentCommand,
+  isManagedAgentCli
+} from '../../../managed-agent-cli/managed-agent-cli-registry'
 
 export type StructuredAgentAvailabilityReader = (
   agents: readonly AgentSessionAgentAvailability[]
@@ -93,7 +96,9 @@ async function observeChatProgram(
   { definition: { agent }, chatProgram, supportsLocation }: StructuredAgentRuntimeMetadata,
   runtime: HealthRuntime,
   cachedOnly = false,
-  cwd?: string
+  cwd?: string,
+  // One-shot list checks may probe a shim manager (bounded, cached) while keeping the cached shell env.
+  shimCachedOnly = cachedOnly
 ): Promise<NonNullable<AgentSessionAgentAvailability['chatProgram']>> {
   if (!chatProgram) {
     return 'unknown'
@@ -113,7 +118,12 @@ async function observeChatProgram(
         readGuestWindowsDriveMountsAsync,
         withoutWindowsDriveMountDirs
       } = await import('../../../wsl/filesystem/wsl-guest-windows-drive-path')
-      const explicit = isTuiAgent(agent) && hasExplicitTuiLaunchCommand(settings, agent)
+      const override = isTuiAgent(agent) ? settings.agentCmdOverrides?.[agent]?.trim() : ''
+      const overrideProgram = override
+        ? (structuredAgentCommandPlan(override, process.platform)?.program ?? override)
+        : ''
+      // Like a shell, a bare override name keeps searching PATH; only a literal path is pinned.
+      const pinned = Boolean(overrideProgram) && /[\\/]/.test(overrideProgram)
       const guestMounts = await readGuestWindowsDriveMountsAsync()
       const wslOpts =
         guestMounts.length > 0
@@ -126,17 +136,17 @@ async function observeChatProgram(
         (await resolveActiveAgentCommandCandidate(command, {
           env,
           cwd: cwd ?? env.HOME ?? env.USERPROFILE ?? homedir(),
-          useCachedOnly: cachedOnly,
-          allowFallbackSearch: !explicit,
+          useCachedOnly: shimCachedOnly,
+          allowFallbackSearch: !pinned,
           ...wslOpts
         })) !== null
       ) {
         return 'available'
       }
-      if (explicit) {
+      if (override) {
         return 'unknown'
       }
-      if (isTuiAgent(agent) && managedAgentCommandFor(agent) !== null) {
+      if (isManagedAgentCli(agent) && installedManagedAgentCommand(agent) !== null) {
         return 'available'
       }
     }
@@ -199,11 +209,11 @@ async function isChatProgramAvailableOnHost(
     }
   }
   return chatProgramInstalled(
-    await observeChatProgram(metadata, runtime, true, cwd).catch(() => 'unknown' as const)
+    await observeChatProgram(metadata, runtime, true, cwd, false).catch(() => 'unknown' as const)
   )
 }
 
-/** One-shot single-agent check without spawning or starting the shared availability monitor. */
+/** One-shot single-agent check without shell capture or starting the shared availability monitor. */
 export async function structuredAgentChatProgramInstalled(
   agent: string,
   runtime: HealthRuntime
@@ -212,7 +222,7 @@ export async function structuredAgentChatProgramInstalled(
   return metadata ? isChatProgramAvailableOnHost(metadata, runtime) : false
 }
 
-/** One-shot check of installed structured chat programs without spawning or starting the shared monitor. */
+/** One-shot check of installed structured chat programs without shell capture or starting the shared monitor. */
 export async function installedStructuredChatAgents(
   runtime: HealthRuntime,
   options?: { onlyAgent?: string; skipAgents?: ReadonlySet<string>; cwd?: string }
