@@ -228,10 +228,10 @@ export function buildRelayShCommandLookupScript(
     // Skip Windows-mount shims appended by WSL, matching host-side guest-agent detection.
     buildPosixCommandPathLookupScript(
       { kind: 'literal', value: command },
-      { skipWindowsMountDirs: true }
+      { skipWindowsMountDirs: true, collectAll: true }
     ),
     'if [ -n "$resolved" ]; then',
-    `printf '%s%s\\n' ${qPath} "$resolved"`,
+    `printf '%s\\n' "$resolved" | while IFS= read -r _p; do [ -n "$_p" ] && printf '%s%s\\n' ${qPath} "$_p"; done`,
     `for _k in ${SHIM_ENV_KEYS.join(' ')}; do eval "_v=\\\${$_k:-}"; if [ -n "$_v" ]; then printf '%s%s=%s\\n' ${qEnv} "$_k" "$_v"; fi; done`,
     `env | while IFS='=' read -r _k _v; do case "$_k" in MISE_*_VERSION|ASDF_*_VERSION) if [ -n "$_v" ]; then printf '%s%s=%s\\n' ${qEnv} "$_k" "$_v"; fi ;; esac; done`,
     'fi'

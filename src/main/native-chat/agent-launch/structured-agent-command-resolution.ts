@@ -5,7 +5,6 @@ import type { TuiAgent } from '../../../shared/agent-launch/catalog/tui-agent'
 import {
   expandHomeArgs,
   isSpawnableCommand,
-  pathEnvRelativeTo,
   resolveExecutableCommand,
   type resolveCliCommand
 } from '../../../shared/shell/command-resolution/node-cli-command-resolution'
@@ -23,7 +22,7 @@ import {
   withoutWindowsDriveMountDirs
 } from '../../wsl/filesystem/wsl-guest-windows-drive-path'
 import { managedAgentCommandFor } from '../../managed-agent-cli/managed-agent-cli-registry'
-import { checkActiveAgentCommand, validateActiveLaunchProgram } from './structured-agent-shim-guard'
+import { isSpawnCommandAbsent, validateActiveLaunchProgram } from './structured-agent-shim-guard'
 
 export type StructuredAgentResolutionOperation = {
   deadline?: number
@@ -228,27 +227,14 @@ export type ProgramSearch<T> = {
 
 /** Whether spawning bare `program` in `cwd` would miss: the spawn searches only PATH, and a
  *  relative or empty POSIX entry there under `cwd`. */
-export async function bareCommandAbsentFromSpawnPath(
+export function bareCommandAbsentFromSpawnPath(
   program: string,
   pathEnv: string | undefined,
   cwd: string,
   signal?: AbortSignal,
   env?: NodeJS.ProcessEnv
 ): Promise<boolean> {
-  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
-  const shimEnv =
-    env ?? (pathEnv !== undefined ? { ...process.env, [pathKey]: pathEnv } : process.env)
-  if (/[\\/]/.test(program)) {
-    return (
-      isAbsolute(program) && !(await checkActiveAgentCommand(program, shimEnv, () => cwd, signal))
-    )
-  }
-  const found = await cliAsync.resolveCliCommandAsync(program, {
-    pathEnv: pathEnvRelativeTo(pathEnv, cwd),
-    installDirAllowed: () => false,
-    ...(signal ? { signal } : {})
-  })
-  return !isAbsolute(found) || !(await checkActiveAgentCommand(found, shimEnv, () => cwd, signal))
+  return isSpawnCommandAbsent(program, pathEnv, cwd, signal, env)
 }
 
 /** On a miss, await a shell refresh started after this lookup and retry once; found programs never wait. */

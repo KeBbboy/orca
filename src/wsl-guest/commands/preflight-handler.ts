@@ -80,14 +80,18 @@ export class PreflightHandler {
     const results = await Promise.all(
       probeCommands.map(async (cmd) => {
         const hit = await resolveCommandPathAndEnvForRelay(cmd)
-        const env = hit ? mergeRelayLoginEnv(baseEnv, hit.env) : baseEnv
-        return {
-          cmd,
-          executablePath:
-            hit && (await isActiveVersionManagerShimCandidate(hit.path, { env, cwd: homedir() }))
-              ? hit.path
-              : null
+        if (!hit) {
+          return { cmd, executablePath: null }
         }
+        const env = mergeRelayLoginEnv(baseEnv, hit.env)
+        let executablePath: string | null = null
+        for (const candidate of hit.paths) {
+          if (await isActiveVersionManagerShimCandidate(candidate, { env, cwd: homedir() })) {
+            executablePath = candidate
+            break
+          }
+        }
+        return { cmd, executablePath }
       })
     )
     const foundCommands = new Set(
@@ -225,13 +229,13 @@ export async function resolveCommandPathForRelay(
   command: string,
   options: RelayCommandLookupOptions = {}
 ): Promise<string | null> {
-  return (await resolveCommandPathAndEnvForRelay(command, options))?.path ?? null
+  return (await resolveCommandPathAndEnvForRelay(command, options))?.paths[0] ?? null
 }
 
 async function resolveCommandPathAndEnvForRelay(
   command: string,
   options: RelayCommandLookupOptions = {}
-): Promise<{ path: string; env: Record<string, string> } | null> {
+): Promise<{ paths: string[]; env: Record<string, string> } | null> {
   const platform = options.platform ?? process.platform
   const env = options.env ?? process.env
   for (const spec of buildCommandLookupSpecs(command, platform, env, options.accountLoginShell)) {
@@ -242,9 +246,9 @@ async function resolveCommandPathAndEnvForRelay(
         timeout: 5000,
         ...(spec.windowsHide ? { windowsHide: true } : {})
       })
-      const resolvedPath = getAbsoluteCommandPath(stdout, platform)
-      if (resolvedPath) {
-        return { path: resolvedPath, env: parseRelayLoginEnv(stdout, AGENT_ENV_PREFIX) }
+      const resolvedPaths = getAbsoluteCommandPaths(stdout, platform)
+      if (resolvedPaths.length > 0) {
+        return { paths: resolvedPaths, env: parseRelayLoginEnv(stdout, AGENT_ENV_PREFIX) }
       }
     } catch {
       // Try the inherited-PATH fallback before reporting the agent missing.
@@ -254,26 +258,24 @@ async function resolveCommandPathAndEnvForRelay(
 }
 
 export function hasAbsoluteCommandPath(output: string, platform: NodeJS.Platform): boolean {
-  return getAbsoluteCommandPath(output, platform) !== null
+  return getAbsoluteCommandPaths(output, platform).length > 0
 }
 
-function getAbsoluteCommandPath(output: string, platform: NodeJS.Platform): string | null {
+function getAbsoluteCommandPaths(output: string, platform: NodeJS.Platform): string[] {
   const pathOps = platform === 'win32' ? win32 : path
-  return (
-    output
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .map((line) => {
-        const resolvedPath =
-          platform === 'win32'
-            ? line
-            : line.startsWith(AGENT_PATH_PREFIX)
-              ? line.slice(AGENT_PATH_PREFIX.length)
-              : ''
-        return pathOps.isAbsolute(resolvedPath) ? resolvedPath : null
-      })
-      .find((resolvedPath): resolvedPath is string => resolvedPath !== null) ?? null
-  )
+  return output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .map((line) => {
+      const resolvedPath =
+        platform === 'win32'
+          ? line
+          : line.startsWith(AGENT_PATH_PREFIX)
+            ? line.slice(AGENT_PATH_PREFIX.length)
+            : ''
+      return pathOps.isAbsolute(resolvedPath) ? resolvedPath : null
+    })
+    .filter((resolvedPath): resolvedPath is string => resolvedPath !== null)
 }
 
 function buildPosixCommandLookupSpec(command: string, shell: string): CommandLookupSpec {

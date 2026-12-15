@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import { clearVersionManagerShimCache } from '../../../shared/shell/command-resolution/version-manager-shims'
 import { resolveAgainAfterRefreshOnMissingProgram } from './structured-agent-command-resolution'
+import { detectLocalManagedAgentCliPresence } from '../../agent-hooks/installation/local-agent-cli-presence'
 import {
   buildRelayShCommandLookupScript,
   mergeRelayLoginEnv,
@@ -72,6 +73,28 @@ describe.skipIf(process.platform === 'win32')('structured-agent-shim-guard', () 
     expect(kept.command).toBe(inactiveShim)
     // Downgrades to reattach-only so a dead relay never spawns the inactive shim.
     expect(kept.kept).toBe('only')
+
+    // Falls through past an inactive shim to a real binary later on PATH (omarchy case).
+    const localBin = path.join(home, '.local', 'bin')
+    const realClaude = path.join(localBin, 'claude')
+    const claudeShim = path.join(miseDir, 'claude')
+    await symlink(fakeMise, claudeShim)
+    await writeExec(realClaude)
+    const envWithFallback = { HOME: home, PATH: `${miseDir}:${binDir}:${localBin}` }
+    const launched = await resolveAgainAfterRefreshOnMissingProgram(
+      async () => ({ command: claudeShim, env: envWithFallback }),
+      undefined,
+      { env: (r) => r.env, cwd: () => home, agent: 'claude' }
+    )
+    expect(launched.command).toBe(realClaude)
+
+    // Hook presence also falls through past an inactive shim to the real binary later on PATH.
+    const hookPresence = await detectLocalManagedAgentCliPresence(
+      [{ agent: 'claude', executableCandidates: ['claude'], tuiAgent: 'claude' }],
+      {},
+      { pathEnv: envWithFallback.PATH, homeDir: home, shouldHydrateShellPath: false }
+    )
+    expect(hookPresence.claude).toEqual({ state: 'found', executablePath: realClaude })
   })
 
   it('clears shim cache before retrying after refreshAfterMiss and parses relay login env', async () => {

@@ -1,6 +1,7 @@
 // Which program an ACP chat runs: its Command setting, Orca's managed release, PATH, or a host backend.
 
 import { delimiter, isAbsolute } from 'node:path'
+import { isPathInsideOrEqual } from '../../../shared/file-access/cross-platform-path'
 import { resolveCliCommandAsync } from '../../../shared/shell/command-resolution/node-cli-command-async-resolution'
 import { homedir } from 'node:os'
 import type { AgentSessionAccountHome } from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
@@ -214,14 +215,47 @@ export async function findHostProgram(
   if (guestMounts.length === 0 && isWslGuest && WINDOWS_DRIVE_MOUNT.test(resolved)) {
     return null
   }
-  const { isActiveVersionManagerShimCandidate } =
+  const { resolveActiveAgentCommandCandidate } =
     await import('../../../shared/shell/command-resolution/version-manager-shims.js')
-  return (await isActiveVersionManagerShimCandidate(resolved, {
+  const candidate = await resolveActiveAgentCommandCandidate(resolved, {
     env,
-    cwd: homePath ?? homedir()
-  }))
-    ? resolved
-    : null
+    cwd: homePath ?? homedir(),
+    pathEnv: stripWslDriveMountDirs(combinedPath, guestMounts, isWslGuest),
+    ...(guestMounts.length > 0
+      ? { installDirAllowed: (dir: string) => !isUnderWindowsDriveMount(dir, guestMounts) }
+      : isWslGuest
+        ? { installDirAllowed: (dir: string) => !WINDOWS_DRIVE_MOUNT.test(`${dir}/`) }
+        : {})
+  })
+  if (!candidate) {
+    return null
+  }
+  if (guestMounts.length > 0 && isUnderWindowsDriveMount(candidate, guestMounts)) {
+    return null
+  }
+  if (guestMounts.length === 0 && isWslGuest && WINDOWS_DRIVE_MOUNT.test(candidate)) {
+    return null
+  }
+  return candidate
+}
+
+/** True when a resolved ACP command is an active external (non-managed) executable. */
+export async function isExternalAcpCommandActive(
+  spec: AcpLaunchSpec,
+  command: string,
+  managedRoot: string,
+  env: Readonly<Record<string, string>>,
+  commandSettings: StructuredAgentCommandSettings
+): Promise<boolean> {
+  if (command === spec.command || isPathInsideOrEqual(managedRoot, command)) {
+    return false
+  }
+  const { resolveActiveAgentCommandCandidate } =
+    await import('../../../shared/shell/command-resolution/version-manager-shims.js')
+  const allowFallbackSearch =
+    spec.ignoreAgentCommandSetting || !hasExplicitTuiLaunchCommand(commandSettings, spec.agent)
+  const resolved = await resolveActiveAgentCommandCandidate(command, { env, allowFallbackSearch })
+  return resolved !== null && !isPathInsideOrEqual(managedRoot, resolved)
 }
 
 /** `startsProgram`: someone is using the agent, so answering may start its program. */

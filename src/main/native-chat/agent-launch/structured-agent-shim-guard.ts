@@ -1,24 +1,77 @@
 import { isAbsolute } from 'node:path'
 import { waitForPromiseWithSignal } from '../../../shared/concurrency/abort-signal-reason'
 import type { TuiAgent } from '../../../shared/agent-launch/catalog/tui-agent'
+import { resolveCliCommandAsync } from '../../../shared/shell/command-resolution/node-cli-command-async-resolution'
+import { pathEnvRelativeTo } from '../../../shared/shell/command-resolution/node-cli-command-resolution'
 import { managedAgentCommandFor } from '../../managed-agent-cli/managed-agent-cli-registry'
 import { AgentSessionPreSpawnError } from '../agent-session-wire/providers/structured-agent-session-adapter-errors'
 
-export async function checkActiveAgentCommand(
+export async function isSpawnCommandAbsent(
+  program: string,
+  pathEnv: string | undefined,
+  cwd: string,
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
+): Promise<boolean> {
+  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+  const shimEnv =
+    env ?? (pathEnv !== undefined ? { ...process.env, [pathKey]: pathEnv } : process.env)
+  if (/[\\/]/.test(program)) {
+    return (
+      isAbsolute(program) &&
+      (await resolveActiveLaunchCommand(program, shimEnv, () => cwd, false, signal)) === null
+    )
+  }
+  const { isActiveVersionManagerShimCandidate } =
+    await import('../../../shared/shell/command-resolution/version-manager-shims.js')
+  const found = await resolveCliCommandAsync(program, {
+    pathEnv: pathEnvRelativeTo(pathEnv, cwd),
+    installDirAllowed: () => false,
+    ...(signal ? { signal } : {}),
+    validateRunnable: (candidate) =>
+      isActiveVersionManagerShimCandidate(candidate, { env: shimEnv, cwd, signal })
+  })
+  return !isAbsolute(found)
+}
+
+export async function resolveActiveLaunchCommand(
   command: string,
   env: NodeJS.ProcessEnv | undefined,
   cwd: (() => Promise<string> | string) | undefined,
+  allowFallbackSearch: boolean,
   signal?: AbortSignal
-): Promise<boolean> {
+): Promise<string | null> {
   if (!isAbsolute(command)) {
-    return true
+    return command
   }
   const resolvedCwd = cwd
     ? await waitForPromiseWithSignal(Promise.resolve(cwd()), signal)
     : undefined
-  const { isActiveVersionManagerShimCandidate } =
+  const { resolveActiveAgentCommandCandidate } =
     await import('../../../shared/shell/command-resolution/version-manager-shims.js')
-  return isActiveVersionManagerShimCandidate(command, { env, cwd: resolvedCwd, signal })
+  const {
+    isUnderWindowsDriveMount,
+    readGuestWindowsDriveMountsAsync,
+    withoutWindowsDriveMountDirs
+  } = await import('../../wsl/filesystem/wsl-guest-windows-drive-path.js')
+  const guestMounts = await readGuestWindowsDriveMountsAsync()
+  const wslOpts =
+    guestMounts.length > 0
+      ? {
+          pathEnv: withoutWindowsDriveMountDirs(
+            env?.PATH ?? env?.Path ?? process.env.PATH ?? '',
+            guestMounts
+          ),
+          installDirAllowed: (dir: string) => !isUnderWindowsDriveMount(dir, guestMounts)
+        }
+      : {}
+  return resolveActiveAgentCommandCandidate(command, {
+    env,
+    cwd: resolvedCwd,
+    signal,
+    allowFallbackSearch,
+    ...wslOpts
+  })
 }
 
 export async function validateActiveLaunchProgram<
@@ -30,11 +83,18 @@ export async function validateActiveLaunchProgram<
   agent: TuiAgent | undefined,
   signal?: AbortSignal
 ): Promise<T> {
-  if (
-    resolved.kept === 'only' ||
-    (await checkActiveAgentCommand(resolved.command, env, cwd, signal))
-  ) {
+  if (resolved.kept === 'only') {
     return resolved
+  }
+  const active = await resolveActiveLaunchCommand(
+    resolved.command,
+    env,
+    cwd,
+    !resolved.configuredProgram,
+    signal
+  )
+  if (active !== null) {
+    return active === resolved.command ? resolved : { ...resolved, command: active }
   }
   const managed = !resolved.configuredProgram && agent ? managedAgentCommandFor(agent) : null
   if (managed) {

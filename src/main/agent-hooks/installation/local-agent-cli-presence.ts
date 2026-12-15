@@ -134,9 +134,11 @@ async function probePathCandidate(
   for (const dir of dirs) {
     for (const fileName of candidateFileNames(candidate, platform, pathExt)) {
       const candidatePath = pathApiForPlatform(platform).join(dir, fileName)
-      if (await fileProbe.isExecutableFile(candidatePath)) {
-        // First PATH hit determines what a bare launch runs; a blocked shim shadows later entries.
-        return (await validateCandidate(candidatePath)) ? candidatePath : null
+      if (
+        (await fileProbe.isExecutableFile(candidatePath)) &&
+        (await validateCandidate(candidatePath))
+      ) {
+        return candidatePath
       }
     }
   }

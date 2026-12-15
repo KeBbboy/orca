@@ -10,7 +10,11 @@ import type { AcpLaunchSpec, ManagedCopySettings } from '../../../../acp/launch/
 import type { TuiAgent } from '../../../../../shared/agent-launch/catalog/tui-agent'
 import { isTuiAgentEnabled } from '../../../../../shared/agent-launch/catalog/tui-agent-selection'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
-import { findHostProgram, resolveAcpLaunchCommand } from '../../../../acp/launch/acp-launch-command'
+import {
+  findHostProgram,
+  isExternalAcpCommandActive,
+  resolveAcpLaunchCommand
+} from '../../../../acp/launch/acp-launch-command'
 import type { ManagedRuntimeProgram } from '../../../../../shared/agent-launch/installation/managed-runtime-install'
 import { ManagedRuntimeInstallation } from '../../../../node-runtime/managed-runtime-installation'
 import { onManagedServerUse } from '../../../../node-runtime/managed-runtime-release'
@@ -36,7 +40,6 @@ import {
   type ManagedAgentCliId
 } from '../../../../managed-agent-cli/managed-agent-cli-registry'
 import { isCodexAppFallback } from '../../../../../shared/shell/command-resolution/codex-app-launcher'
-import { isActiveVersionManagerShimCandidate } from '../../../../../shared/shell/command-resolution/version-manager-shims'
 import { createRevisionClock, type RevisionClock } from '../../../events/revisioned-state'
 import { streamManagedRuntimeInstall } from './managed-runtime-install-stream'
 import { noteManagedReleasesRead, provideManagedAgentDetection } from './managed-copy-detection'
@@ -142,8 +145,7 @@ function acpInstallation(
     }
     try {
       const { command } = resolveAcpLaunchCommand(spec, env, { commandSettings, dataDirectory })
-      const external = command !== spec.command && !isPathInsideOrEqual(releases, command)
-      return external && (await isActiveVersionManagerShimCandidate(command, { env }))
+      return isExternalAcpCommandActive(spec, command, releases, env, commandSettings)
     } catch (error) {
       // An unrunnable Command setting refuses start; it is not an external runtime copy.
       if (isAgentSessionPreSpawnError(error)) {
